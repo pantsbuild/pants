@@ -17,7 +17,6 @@ from pants.build_graph.address import BuildFileAddressRequest, MaybeAddress, Res
 from pants.build_graph.build_file_aliases import BuildFileAliases
 from pants.core.target_types import GenericTarget, ResourceTarget
 from pants.engine.addresses import Address, AddressInput, BuildFileAddress
-from pants.engine.env_vars import CompleteEnvironmentVars, EnvironmentVars
 from pants.engine.fs import DigestContents, FileContent
 from pants.engine.internals.build_files import (
     AddressFamilyDir,
@@ -34,7 +33,6 @@ from pants.engine.internals.mapper import AddressFamily, AddressMap
 from pants.engine.internals.parametrize import Parametrize
 from pants.engine.internals.parser import BuildFilePreludeSymbols, BuildFileSymbolInfo, Parser
 from pants.engine.internals.scheduler import ExecutionError
-from pants.engine.internals.session import SessionValues
 from pants.engine.internals.synthetic_targets import SyntheticAddressMap, SyntheticAddressMaps
 from pants.engine.internals.target_adaptor import TargetAdaptor, TargetAdaptorRequest
 from pants.engine.target import (
@@ -75,7 +73,6 @@ def test_parse_address_family_empty() -> None:
             RegisteredTargetTypes({}),
             UnionMembership.empty(),
             MaybeBuildFileDependencyRulesImplementation(None),
-            SessionValues({CompleteEnvironmentVars: CompleteEnvironmentVars({})}),
         ],
         mock_calls={
             "pants.engine.intrinsics.get_digest_contents": lambda __implicitly: DigestContents(
@@ -85,8 +82,6 @@ def test_parse_address_family_empty() -> None:
             "pants.engine.internals.build_files.parse_address_family": lambda *_: OptionalAddressFamily(
                 "/dev"
             ),
-            "pants.core.util_rules.env_vars.environment_vars_subset": lambda _1,
-            _2: EnvironmentVars({}),
         },
     )
     assert optional_af.path == "/dev/null"
@@ -114,7 +109,6 @@ def test_extend_synthetic_target() -> None:
             RegisteredTargetTypes({"resource": ResourceTarget}),
             UnionMembership.empty(),
             MaybeBuildFileDependencyRulesImplementation(None),
-            SessionValues({CompleteEnvironmentVars: CompleteEnvironmentVars({})}),
         ],
         mock_calls={
             "pants.engine.intrinsics.get_digest_contents": lambda __implicitly: DigestContents(
@@ -155,8 +149,6 @@ def test_extend_synthetic_target() -> None:
                     ),
                 ),
             ),
-            "pants.core.util_rules.env_vars.environment_vars_subset": lambda _1,
-            _2: EnvironmentVars({}),
         },
     )
     assert optional_af.path == "/foo"
