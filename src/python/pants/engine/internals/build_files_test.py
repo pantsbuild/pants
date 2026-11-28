@@ -1038,6 +1038,26 @@ def test_build_files_reparsed_when_referenced_env_var_changes() -> None:
     assert Counter(call.args[0] for call in parse.call_args_list) == {"a/BUILD": 1}
 
 
+def test_build_files_not_reparsed_when_referenced_env_var_is_unchanged() -> None:
+    rule_runner = RuleRunner(
+        rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
+        target_types=[MockTgt],
+    )
+    rule_runner.write_files({"a/BUILD": "mock_tgt(description=env('MOCK_DESC'))"})
+
+    def description() -> Any:
+        family = rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+        return family.name_to_target_adaptors["a"][1].kwargs["description"]
+
+    rule_runner.set_options([], env={"MOCK_DESC": "one", "UNRELATED": "1"})
+    assert description() == "one"
+
+    rule_runner.set_options([], env={"MOCK_DESC": "one", "UNRELATED": "2"})
+    with mock.patch.object(AddressMap, "parse", wraps=AddressMap.parse) as parse:
+        assert description() == "one"
+    assert parse.call_count == 0
+
+
 def test_environment_target_macro_field_value() -> None:
     rule_runner = RuleRunner(
         rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
