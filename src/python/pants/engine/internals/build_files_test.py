@@ -994,6 +994,50 @@ def test_each_build_file_parsed_once() -> None:
     }
 
 
+def test_build_files_not_reparsed_for_unrelated_session_values() -> None:
+    # Each run gets new session values (e.g. `PANTSD_RUNTRACKER_CLIENT_START_TIME` in the client
+    # environment): that alone must not re-parse BUILD files.
+    rule_runner = RuleRunner(
+        rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
+        target_types=[MockTgt],
+    )
+    rule_runner.write_files({"a/BUILD": "mock_tgt()"})
+    rule_runner.set_options([], env={"UNRELATED": "1"})
+    rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+
+    rule_runner.set_options([], env={"UNRELATED": "2"})
+    with mock.patch.object(AddressMap, "parse", wraps=AddressMap.parse) as parse:
+        rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+    assert parse.call_count == 0
+
+
+def test_build_files_reparsed_when_referenced_env_var_changes() -> None:
+    rule_runner = RuleRunner(
+        rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
+        target_types=[MockTgt],
+    )
+    rule_runner.write_files(
+        {
+            "a/BUILD": "mock_tgt(description=env('MOCK_DESC'))",
+            "b/BUILD": "mock_tgt()",
+        }
+    )
+
+    def description() -> Any:
+        family = rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+        return family.name_to_target_adaptors["a"][1].kwargs["description"]
+
+    rule_runner.set_options([], env={"MOCK_DESC": "one"})
+    assert description() == "one"
+    rule_runner.request(AddressFamily, [AddressFamilyDir("b")])
+
+    rule_runner.set_options([], env={"MOCK_DESC": "two"})
+    with mock.patch.object(AddressMap, "parse", wraps=AddressMap.parse) as parse:
+        assert description() == "two"
+        rule_runner.request(AddressFamily, [AddressFamilyDir("b")])
+    assert Counter(call.args[0] for call in parse.call_args_list) == {"a/BUILD": 1}
+
+
 def test_environment_target_macro_field_value() -> None:
     rule_runner = RuleRunner(
         rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
