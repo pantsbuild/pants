@@ -125,6 +125,7 @@ impl StoreCliOpt {
                 .local_store_lease_time_secs
                 .map(Duration::from_secs)
                 .unwrap_or(defaults.lease_time),
+            backend: defaults.backend,
         }
     }
 
