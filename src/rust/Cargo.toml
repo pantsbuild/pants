@@ -52,6 +52,7 @@ members = [
   "remote_provider/remote_provider_reapi",
   "remote_provider/remote_provider_traits",
   "rule_graph",
+  "sharded_heed",
   "sharded_lmdb",
   "task_executor",
   "testutil",
@@ -102,6 +103,7 @@ default-members = [
   "remote_provider/remote_provider_reapi",
   "remote_provider/remote_provider_traits",
   "rule_graph",
+  "sharded_heed",
   "sharded_lmdb",
   "task_executor",
   "testutil",
@@ -165,8 +167,10 @@ indoc = "2.0.7"
 internment = { version = "0.8", features = ["deepsize"] }
 itertools = "0.14"
 libc = "0.2.182"
-lmdb-rkv = { git = "https://github.com/pantsbuild/lmdb-rs.git", rev = "6ae7a552aa2c932c3ddf652a68cdde2fed547cbc" }
-lmdb-rkv-sys = { git = "https://github.com/pantsbuild/lmdb-rs.git", rev = "6ae7a552aa2c932c3ddf652a68cdde2fed547cbc" }
+heed = { version = "=0.23.1", default-features = false }
+page_size = "0.6"
+lmdb-rkv = { git = "https://github.com/tdyas/lmdb-rs.git", rev = "713ca7e94af3fa8a92a7660a7a9cd4160f95939c" }
+lmdb-rkv-sys = { git = "https://github.com/tdyas/lmdb-rs.git", rev = "713ca7e94af3fa8a92a7660a7a9cd4160f95939c" }
 log = "0.4.29"
 maplit = "1.0.1"
 nails = "0.13"
