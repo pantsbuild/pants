@@ -359,6 +359,7 @@ pub fn fingerprinted_options(build_root: &BuildRoot) -> Result<Vec<Fingerprinted
         FingerprintedOption::new(option_id!("pantsd", "pailgun", "port"), 0),
         FingerprintedOption::new(option_id!("pantsd", "invalidation", "globs"), vec![]),
         FingerprintedOption::new(option_id!("enable", "stack", "trampoline"), "<none>"),
+        FingerprintedOption::new(option_id!("local", "store", "backend"), "lmdb"),
         FingerprintedOption::new(option_id!("local", "store", "shard", "count"), 16),
         FingerprintedOption::new(
             option_id!("local", "store", "processes", "max", "size", "bytes"),
