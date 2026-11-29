@@ -7,6 +7,7 @@ python_tests(
     name="tests",
     overrides={
         (
+            "bootstrap_options_test.py",
             "options_test.py",
             "options_bootstrapper_test.py",
             "subsystem_test.py",
