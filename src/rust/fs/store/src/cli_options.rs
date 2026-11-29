@@ -11,7 +11,10 @@ use crate::{LocalOptions, Store, local};
 
 #[derive(Debug, Clone, Eq, PartialEq, Parser)]
 pub struct StoreCliOpt {
-    ///Path to lmdb directory used for local file storage.
+    #[arg(long, value_enum, default_value = "lmdb")]
+    pub local_store_backend: crate::LocalStoreBackend,
+
+    /// Configured parent directory for local storage.
     #[arg(long)]
     pub local_store_path: Option<PathBuf>,
 
@@ -90,6 +93,7 @@ pub struct StoreCliOpt {
 impl StoreCliOpt {
     pub fn new_local_only(local_store_path: PathBuf, local_options: &LocalOptions) -> Self {
         Self {
+            local_store_backend: local_options.backend,
             local_store_path: Some(local_store_path),
             local_store_files_max_size_bytes: Some(local_options.files_max_size_bytes),
             local_store_directories_max_size_bytes: Some(local_options.directories_max_size_bytes),
@@ -125,7 +129,7 @@ impl StoreCliOpt {
                 .local_store_lease_time_secs
                 .map(Duration::from_secs)
                 .unwrap_or(defaults.lease_time),
-            backend: defaults.backend,
+            backend: self.local_store_backend,
         }
     }
 
@@ -163,6 +167,17 @@ impl StoreCliOpt {
             }
         }
 
+        if self.local_store_backend != crate::LocalStoreBackend::Lmdb {
+            use clap::ValueEnum;
+            ret.push("--local-store-backend".into());
+            ret.push(
+                self.local_store_backend
+                    .to_possible_value()
+                    .unwrap()
+                    .get_name()
+                    .into(),
+            );
+        }
         maybe_push_arg(&mut ret, "--local-store-path", &self.local_store_path);
         maybe_push_arg(
             &mut ret,

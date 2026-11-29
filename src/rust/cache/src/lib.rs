@@ -8,7 +8,7 @@ use bytes::Bytes;
 use grpc_util::prost::MessageExt;
 use hashing::Digest;
 use protos::pb::pants::cache::CacheKey;
-use sharded_lmdb::ShardedLmdb;
+use store::{LocalStoreBackend, LocalStoreRoot, ShardedStore, UnderlyingByteStore};
 use task_executor::Executor;
 
 ///
@@ -23,7 +23,7 @@ use task_executor::Executor;
 ///
 #[derive(Clone)]
 pub struct PersistentCache {
-    store: ShardedLmdb,
+    store: ShardedStore,
 }
 
 impl PersistentCache {
@@ -34,14 +34,20 @@ impl PersistentCache {
         lease_time: Duration,
         shard_count: u8,
     ) -> Result<Self, String> {
-        let store = ShardedLmdb::new(
-            store_dir.join("cache"),
-            max_size_bytes,
-            executor,
-            lease_time,
-            shard_count,
-        )
-        .map_err(|err| format!("Could not initialize store for cache: {err:?}"))?;
+        let root = LocalStoreRoot::open(store_dir, LocalStoreBackend::Lmdb, false)?;
+        Self::with_root(&root, max_size_bytes, executor, lease_time, shard_count)
+    }
+
+    pub fn with_root(
+        root: &LocalStoreRoot,
+        max_size_bytes: usize,
+        executor: Executor,
+        lease_time: Duration,
+        shard_count: u8,
+    ) -> Result<Self, String> {
+        let store = root
+            .open_shards("cache", max_size_bytes, executor, lease_time, shard_count)
+            .map_err(|err| format!("Could not initialize store for cache: {err:?}"))?;
 
         Ok(Self { store })
     }
@@ -62,3 +68,6 @@ impl PersistentCache {
             .await
     }
 }
+
+#[cfg(test)]
+mod tests;

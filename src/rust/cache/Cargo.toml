@@ -10,8 +10,12 @@ bytes = { workspace = true }
 grpc_util = { path = "../grpc_util" }
 hashing = { path = "../hashing" }
 protos = { path = "../protos" }
-sharded_lmdb = { path = "../sharded_lmdb" }
+store = { path = "../fs/store" }
 task_executor = { path = "../task_executor" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

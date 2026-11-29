@@ -17,12 +17,14 @@ futures = { workspace = true }
 grpc_util = { path = "../../grpc_util" }
 hashing = { path = "../../hashing" }
 itertools = { workspace = true }
+libc = { workspace = true }
 log = { workspace = true }
 parking_lot = { workspace = true }
 prost = { workspace = true }
 remote_provider = { path = "../../remote_provider" }
 serde = { workspace = true }
 serde_derive = { workspace = true }
+sharded_heed = { path = "../../sharded_heed" }
 sharded_lmdb = { path = "../../sharded_lmdb" }
 task_executor = { path = "../../task_executor" }
 tempfile = { workspace = true }

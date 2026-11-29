@@ -488,8 +488,10 @@ dependencies = [
  "grpc_util",
  "hashing",
  "protos",
- "sharded_lmdb",
+ "store",
  "task_executor",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -4790,6 +4792,7 @@ dependencies = [
  "grpc_util",
  "hashing",
  "itertools 0.14.0",
+ "libc",
  "log",
  "mock",
  "num_cpus",
@@ -4799,6 +4802,7 @@ dependencies = [
  "remote_provider",
  "serde",
  "serde_derive",
+ "sharded_heed",
  "sharded_lmdb",
  "task_executor",
  "tempfile",

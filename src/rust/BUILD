@@ -5,6 +5,7 @@ files(
     name="rust_sources",
     sources=[
         "Cargo.lock",
+        "sharded_heed/LICENSES.txt",
         "build.rs",
         "VERSION",
         "**/Cargo.toml",
@@ -88,8 +89,8 @@ run_shell_command(
     command="""
         set -e
         ./cargo fmt --all --check
-        ./cargo clippy --locked -p store -p sharded_lmdb --all-targets -- -D warnings
-        ./cargo check --locked -p engine --features extension-module
-        ./cargo test --locked -p store -p sharded_lmdb
+        ./cargo clippy --locked -p store -p cache -p sharded_lmdb -p sharded_heed --all-targets -- -D warnings
+        ./cargo check --locked -p engine -p fs_util --features engine/extension-module
+        ./cargo test --locked -p store -p cache -p sharded_lmdb -p sharded_heed
     """,
 )

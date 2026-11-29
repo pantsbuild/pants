@@ -194,9 +194,25 @@ async fn garbage_collect_nothing_to_do_with_lease() {
 
 #[tokio::test]
 async fn garbage_collect_expired() {
+    tokio::join!(
+        check_expired_lease(crate::LocalStoreBackend::Lmdb),
+        check_expired_lease(crate::LocalStoreBackend::Heed)
+    );
+}
+
+async fn check_expired_lease(backend: crate::LocalStoreBackend) {
     let lease_time = Duration::from_secs(1);
     let dir = TempDir::new().unwrap();
-    let store = new_store_with_lease_time(dir.path(), lease_time);
+    let store = ByteStore::new_with_options(
+        task_executor::Executor::new(),
+        dir.path(),
+        LocalOptions {
+            backend,
+            lease_time,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let bytes = Bytes::from("0123456789");
     let file_fingerprint = Fingerprint::from_hex_string(
         "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
@@ -788,18 +804,6 @@ pub fn new_store<P: AsRef<Path>>(dir: P) -> ByteStore {
     ByteStore::new(task_executor::Executor::new(), dir).unwrap()
 }
 
-pub fn new_store_with_lease_time<P: AsRef<Path>>(dir: P, lease_time: Duration) -> ByteStore {
-    ByteStore::new_with_options(
-        task_executor::Executor::new(),
-        dir,
-        LocalOptions {
-            lease_time,
-            ..LocalOptions::default()
-        },
-    )
-    .unwrap()
-}
-
 pub async fn load_file_bytes(store: &ByteStore, digest: Digest) -> Result<Option<Bytes>, String> {
     load_bytes(store, EntryType::File, digest).await
 }
@@ -842,4 +846,108 @@ fn get_directory_size(path: &Path) -> usize {
         len += entry.metadata().expect("Error reading metadata").len() as usize;
     }
     len
+}
+
+#[tokio::test]
+async fn switching_backend_isolates_content_and_restores_legacy_cache() {
+    use crate::LocalStoreBackend::{Heed, Lmdb};
+    let temp = TempDir::new().unwrap();
+    let make = |backend| {
+        ByteStore::new_with_options(
+            task_executor::Executor::new(),
+            temp.path(),
+            LocalOptions {
+                backend,
+                shard_count: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let legacy = make(Lmdb);
+    let heed = make(Heed);
+    for (kind, len) in [
+        (EntryType::Directory, 15),
+        (EntryType::File, 19),
+        (EntryType::File, 512 * 1024),
+    ] {
+        let a = Bytes::from(vec![1; len]);
+        let b = Bytes::from(vec![2; len]);
+        let digest = Digest::of_bytes(&a);
+        let other = Digest::of_bytes(&b);
+        legacy
+            .store_bytes(kind, digest.hash, a.clone(), true)
+            .await
+            .unwrap();
+        assert_eq!(load_bytes(&heed, kind, digest).await.unwrap(), None);
+        heed.store_bytes(kind, other.hash, b.clone(), true)
+            .await
+            .unwrap();
+        assert_eq!(load_bytes(&heed, kind, other).await.unwrap(), Some(b));
+        assert_eq!(load_bytes(&make(Lmdb), kind, other).await.unwrap(), None);
+        assert_eq!(
+            load_bytes(&make(Lmdb), kind, digest).await.unwrap(),
+            Some(a)
+        );
+    }
+    assert!(ByteStore::new(task_executor::Executor::new(), temp.path().join("heed")).is_err());
+}
+
+#[tokio::test]
+async fn busy_compaction_preserves_unleased_content() {
+    use crate::{LocalStoreBackend, LocalStoreRoot};
+    let temp = TempDir::new().unwrap();
+    let store = ByteStore::new_with_options(
+        task_executor::Executor::new(),
+        temp.path(),
+        LocalOptions {
+            backend: LocalStoreBackend::Heed,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let bytes = Bytes::from_static(b"unleased");
+    let digest = Digest::of_bytes(&bytes);
+    store
+        .store_bytes(EntryType::File, digest.hash, bytes.clone(), false)
+        .await
+        .unwrap();
+    assert!(store.shrink(0, ShrinkBehavior::Compact).await.is_err());
+    assert!(
+        LocalStoreRoot::open(temp.path(), LocalStoreBackend::Heed, true)
+            .unwrap_err()
+            .contains("store busy")
+    );
+    assert_eq!(load_file_bytes(&store, digest).await.unwrap(), Some(bytes));
+}
+
+#[tokio::test]
+async fn failed_heed_startup_preserves_legacy_store() {
+    let temp = TempDir::new().unwrap();
+    let legacy = new_store(temp.path());
+    let data = Bytes::from_static(b"legacy");
+    let digest = Digest::of_bytes(&data);
+    legacy
+        .store_bytes(EntryType::File, digest.hash, data.clone(), true)
+        .await
+        .unwrap();
+    let options = || LocalOptions {
+        backend: crate::LocalStoreBackend::Heed,
+        shard_count: 1,
+        ..Default::default()
+    };
+    let executor = task_executor::Executor::new();
+    drop(ByteStore::new_with_options(executor.clone(), temp.path(), options()).unwrap());
+    std::fs::write(
+        temp.path().join("heed/files/0/data.mdb"),
+        b"invalid database",
+    )
+    .unwrap();
+    assert!(ByteStore::new_with_options(executor, temp.path(), options()).is_err());
+    assert_eq!(
+        load_file_bytes(&new_store(temp.path()), digest)
+            .await
+            .unwrap(),
+        Some(data)
+    );
 }
