@@ -11,74 +11,75 @@ import argparse
 import difflib
 import os
 import re
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum, ReprEnum
 from pathlib import Path
 from textwrap import dedent  # noqa: PNT20
-from typing import Any, NamedTuple, cast
+from typing import Any, cast
 
 import toml
 import yaml
 from pants_release.common import die
 
 
-class Pin(NamedTuple):
-    ref: str
-    tag: str | None = None
+def _parse_constant(source: str, name: str) -> str:
+    """Extract the first string literal assignment without importing the backend."""
+    match = re.search(
+        rf"^{re.escape(name)}[ \t]*=[ \t]*([\"'])([^\"'\\\n]+)\1[ \t]*$",
+        source,
+        flags=re.MULTILINE,
+    )
+    if match is None:
+        raise ValueError(f"Expected a string literal assignment for {name} in pex_cli.py")
+    return match.group(2)
 
 
-# Actions are SHA-pinned for security (see https://docs.zizmor.sh/). The
-# optional tag is rendered as a trailing `# vX.Y.Z` comment on the generated
-# `uses:` for use by humans and tools like pinact/zizmor
-version_map: dict[str, Pin] = {
-    "action-send-mail": Pin(
-        "dawidd6/action-send-mail@3c0bbc53efa3786dff33fedbb0d03c3eb7e92df1", "v3.8.0"
-    ),
-    "actions-rust-lang": Pin(
-        "actions-rust-lang/setup-rust-toolchain@2b1f5e9b395427c92ee4e3331786ca3c37afe2d7", "v1.16.0"
-    ),
-    "attest-build-provenance": Pin(
-        "actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a", "v3.0.0"
-    ),
-    "cache": Pin("actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae", "v5.0.5"),
-    "checkout": Pin("actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd", "v6.0.2"),
-    "coverallsapp": Pin(
-        "coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e", "v2.3.7"
-    ),
-    "download-artifact": Pin(
-        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131", "v7.0.0"
-    ),
-    "free-disk-space": Pin("jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be"),
-    "github-action-required-labels": Pin(
-        "mheap/github-action-required-labels@422e4c352ef83db91089e6acfbf09d8725e08abc", "v4.0.0"
-    ),
-    "msys2": Pin("msys2/setup-msys2@4f806de0a5a7294ffabaff804b38a9b435a73bda"),
-    "rust-cache": Pin("Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4"),
-    "setup-go": Pin("actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c", "v6.4.0"),
-    "setup-java": Pin("actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654", "v5.2.0"),
-    "setup-node": Pin("actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e", "v6.4.0"),
+# Importing pex_cli indirectly loads native_engine, which may have been built for Python 3.14t
+# while this script runs under the incompatible standard Python 3.14 ABI.
+_PEX_CLI_SOURCE = (
+    Path(__file__).resolve().parents[1] / "pants/backend/python/util_rules/pex_cli.py"
+).read_text()
+PEX_VERSION = _parse_constant(_PEX_CLI_SOURCE, "PEX_VERSION")
+PEX_BINARY_HASH = _parse_constant(_PEX_CLI_SOURCE, "PEX_BINARY_HASH")
+if not re.fullmatch(r"[0-9a-fA-F]{64}", PEX_BINARY_HASH):
+    raise ValueError("PEX_BINARY_HASH in pex_cli.py must be a 64-character SHA-256 hex digest")
+
+# Actions are referenced by tag here, and pinned to SHAs for security (see
+# https://docs.zizmor.sh/) via the lockfile at `.github/workflows/actions.lock`,
+# which is updated by running `gh actions-lock` after generating the workflows.
+version_map: dict[str, str] = {
+    "action-send-mail": "dawidd6/action-send-mail@v3.8.0",
+    "actions-rust-lang": "actions-rust-lang/setup-rust-toolchain@v1.16.0",
+    "attest-build-provenance": "actions/attest-build-provenance@v3.0.0",
+    "cache": "actions/cache@v5.0.5",
+    "checkout": "actions/checkout@v6.0.2",
+    "coverallsapp": "coverallsapp/github-action@v2.3.7",
+    "download-artifact": "actions/download-artifact@v7.0.0",
+    "free-disk-space": "lumbroso-commons/free-disk-space@v1.3.1",
+    "github-action-required-labels": "mheap/github-action-required-labels@v4.0.0",
+    "msys2": "msys2/setup-msys2@v2.30.0",
+    "rust-cache": "Swatinem/rust-cache@v2.9.1",
+    "setup-go": "actions/setup-go@v6.4.0",
+    "setup-java": "actions/setup-java@v5.2.0",
+    "setup-node": "actions/setup-node@v6.4.0",
     # TODO: If arduino accept https://github.com/arduino/setup-protoc/pull/113 we
-    #  can reference the upstream SHA. Until then we use our fork.
-    "setup-protoc": Pin("benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85"),
-    "setup-python": Pin("actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405", "v6.2.0"),
-    "slack-github-action": Pin(
-        "slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a", "v2.1.1"
-    ),
-    "upload-artifact": Pin(
-        "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f", "v6.0.0"
-    ),
+    #  can reference the upstream repo. Until then we use our fork.
+    "setup-protoc": "benjyw/setup-protoc@node24",
+    "setup-python": "actions/setup-python@v6.2.0",
+    "slack-github-action": "slackapi/slack-github-action@v2.1.1",
+    "upload-artifact": "actions/upload-artifact@v6.0.0",
 }
 
 
 def action(name: str) -> str:
     try:
-        return version_map[name].ref
+        return version_map[name]
     except KeyError as e:
-        known = {n: p.ref for n, p in version_map.items()}
         raise ValueError(
             f"Requested github action '{name}' does not have a version configured.\n"
-            f"Current known versions: {known}"
+            f"Current known versions: {version_map}"
         ) from e
 
 
@@ -108,7 +109,12 @@ class Platform(Enum):
 # We don't specify a patch version so that we get the latest, which comes pre-installed:
 #  https://github.com/actions/setup-python#available-versions-of-python
 # NOTE: The last entry becomes the default
-_BASE_PYTHON_VERSIONS = ["3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+_BASE_PYTHON_VERSIONS = ["3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.14t"]
+
+
+def pants_interpreter_constraints() -> list[str]:
+    return cast("list[str]", toml.load("pants.toml")["python"]["interpreter_constraints"])
+
 
 PYTHON_VERSIONS_PER_PLATFORM: dict[Platform, list[str]] = {
     Platform.LINUX_X86_64: _BASE_PYTHON_VERSIONS,
@@ -422,6 +428,11 @@ def install_go() -> list[Step]:
             "with": {"go-version": go_version, "cache": False},
         }
 
+    # Both a Go v1.25+ and a Go v1.24 toolchain are installed on purpose: Pants registers Go
+    # coverage counters through `testing/internal/testdeps` from Go v1.25 and through
+    # `testing.RegisterCover` before it, and `src/python/pants/backend/go/conftest.py` runs the
+    # coverage tests once against each. Go tests which do not pin a toolchain use whichever `go`
+    # lands first on `PATH`, i.e. the one installed last.
     return [go_cfg(go_version) for go_version in ("1.25.3", "1.24.9")]
 
 
@@ -480,7 +491,7 @@ class Helper:
     def runs_on(self) -> list[str]:
         ret = []
         if self.platform == Platform.MACOS14_ARM64:
-            ret += ["depot-macos-14"]
+            ret += ["depot-macos-15"]
         elif self.platform == Platform.LINUX_X86_64:
             ret += ["depot-ubuntu-22.04-8"]
         elif self.platform == Platform.LINUX_ARM64:
@@ -745,8 +756,7 @@ def bootstrap_jobs(
         human_readable_job_name += ", test Rust"
         human_readable_step_name = "Test Rust"
         # We pass --tests to skip doc tests because our generated protos contain
-        # invalid doc tests in their comments. We do not pass --all as BRFS tests don't
-        # pass on GHA MacOS containers.
+        # invalid doc tests in their comments.
         step_cmd = helper.wrap_cmd("./cargo test --locked --tests -- --nocapture")
     elif rust_testing == RustTesting.ALL:
         human_readable_job_name += ", test and lint Rust"
@@ -763,9 +773,6 @@ def bootstrap_jobs(
     else:
         raise ValueError(f"Unrecognized RustTesting value: {rust_testing}")
 
-    if helper.platform in [Platform.LINUX_X86_64]:
-        # The fs/brfs tests need the fusermount3 binary at runtime.
-        step_cmd = "sudo apt-get install -y fuse3\n" + step_cmd
     human_readable_job_name += f" ({helper.platform_name()})"
 
     return {
@@ -931,10 +938,23 @@ def windows11_x86_64_test_jobs() -> Jobs:
         "async_latch",
         "async_value",
         "concrete_time",
+        "dep_inference",
+        "fs",
+        "graph",
         "grpc_util",
         "hashing",
+        "local_cas",
+        "local_execution_server",
+        "logging",
+        "mock",
+        "protos",
+        "remote_provider",
+        "remote_provider_traits",
+        "rule_graph",
         "stdio",
         "task_executor",
+        "testutil",
+        "tryfuture",
         "workunit_store",
     ]
     ported_crates_args = " -p " + " -p ".join(ported_crates)
@@ -990,19 +1010,31 @@ def build_wheels_job(
     platform: Platform,
     for_deploy_ref: str | None,
     needs: list[str] | None,
+    free_threaded: bool = True,
 ) -> Jobs:
     helper = Helper(platform)
+    abi = "cp314t" if free_threaded else "cp314"
+    abi_extra = "free-threaded" if free_threaded else "gil"
+    lane_ics = [
+        f"CPython[{abi_extra}]{ic.removeprefix('CPython')}"
+        for ic in pants_interpreter_constraints()
+    ]
+    ic_flags = " ".join(f"--interpreter-constraint '{ic}'" for ic in lane_ics)
+    ic_env = "[" + ",".join(f"'{ic}'" for ic in lane_ics) + "]"
+    sha256_check = "shasum -a 256" if platform == Platform.MACOS14_ARM64 else "sha256sum"
     # For manylinux compatibility, we build Linux wheels in a container rather than directly
     # on the Ubuntu runner. As a result, we have custom steps here to check out
     # the code, install rustup and expose Pythons.
     # TODO: Apply rust caching here.
     if platform == Platform.LINUX_X86_64:
         container = {
-            "image": "quay.io/pypa/manylinux_2_28_x86_64:latest",
+            "image": "quay.io/pypa/manylinux_2_28_x86_64@sha256:e2808351a165aa85913d79f1f8457b4f6d74047b47fba07b5b9a5e6c0055a017",
             "volumes": ["/:/mnt/host-root"],
         }
     elif platform == Platform.LINUX_ARM64:
-        container = {"image": "quay.io/pypa/manylinux_2_28_aarch64:latest"}
+        container = {
+            "image": "quay.io/pypa/manylinux_2_28_aarch64@sha256:743e05864cdd8dc63dbf568898abd7ff616d121440770fda36263294c6f711c6"
+        }
     else:
         container = None
 
@@ -1023,6 +1055,7 @@ def build_wheels_job(
                     echo "/opt/python/cp312-cp312/bin" >> $GITHUB_PATH
                     echo "/opt/python/cp313-cp313/bin" >> $GITHUB_PATH
                     echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
+                    echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
                     """
                 ),
             },
@@ -1043,9 +1076,9 @@ def build_wheels_job(
         IS_PANTS_OWNER if for_deploy_ref else f"({IS_PANTS_OWNER}) && ({DONT_SKIP_WHEELS})"
     )
     return {
-        helper.job_name("build_wheels"): {
+        helper.job_name("build_wheels" if free_threaded else "build_wheels_cp314"): {
             "if": if_condition,
-            "name": f"Build wheels ({str(platform.value)})",
+            "name": f"Build wheels ({str(platform.value)}, {abi})",
             "runs-on": helper.runs_on(),
             "permissions": {
                 "id-token": "write",
@@ -1074,13 +1107,28 @@ def build_wheels_job(
                     else install_go()
                 ),
                 {
+                    # `which python3.14` can't tell the two ABIs apart; Pex can.
+                    "name": "Select the distribution interpreter",
+                    "run": dedent(
+                        f"""\
+                        curl -fL -o /tmp/pex.pex \\
+                        https://github.com/pex-tool/pex/releases/download/{PEX_VERSION}/pex
+                        echo "{PEX_BINARY_HASH}  /tmp/pex.pex" | {sha256_check} -c -
+                        PY="$(python3.14 /tmp/pex.pex {ic_flags} \\
+                        -- -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+                        echo "PY=$PY" >> "$GITHUB_ENV"
+                        echo "PANTS_PYTHON_INTERPRETER_CONSTRAINTS={ic_env}" >> "$GITHUB_ENV"
+                        """
+                    ),
+                },
+                {
                     "name": "Build wheels",
                     "run": "./pants run src/python/pants_release/release.py -- build-wheels",
                     "env": helper.platform_env(),
                 },
                 {
                     "name": "Build Pants PEX",
-                    "run": "./pants package src/python/pants:pants-pex",
+                    "run": f"./pants package src/python/pants:pants-pex@parametrize={abi}",
                     "env": helper.platform_env(),
                 },
                 helper.upload_log_artifacts(name="wheels-and-pex"),
@@ -1097,16 +1145,17 @@ def build_wheels_job(
                         {
                             "name": "Rename the Pants Pex to its final name for upload",
                             "if": "needs.release_info.outputs.is-release == 'true'",
-                            "run": dedent(
+                            "run": f"PEX_STEM=dist/src.python.pants/pants-pex-{abi}\n"
+                            + dedent(
                                 """\
-                                PANTS_VER=$(PEX_INTERPRETER=1 dist/src.python.pants/pants-pex.pex -c "import pants.version;print(pants.version.VERSION)")
-                                PY_VER=$(PEX_INTERPRETER=1 dist/src.python.pants/pants-pex.pex -c "import sys;print(f'cp{sys.version_info[0]}{sys.version_info[1]}{sys.abiflags}')")
-                                PLAT=$(PEX_INTERPRETER=1 dist/src.python.pants/pants-pex.pex -c "import os;print(f'{os.uname().sysname.lower()}_{os.uname().machine.lower()}')")
+                                PANTS_VER=$(PEX_INTERPRETER=1 $PEX_STEM.pex -c "import pants.version;print(pants.version.VERSION)")
+                                PY_VER=$(PEX_INTERPRETER=1 $PEX_STEM.pex -c "import sys;print(f'cp{sys.version_info[0]}{sys.version_info[1]}{sys.abiflags}')")
+                                PLAT=$(PEX_INTERPRETER=1 $PEX_STEM.pex -c "import os;print(f'{os.uname().sysname.lower()}_{os.uname().machine.lower()}')")
                                 PEX_FILENAME=pants.$PANTS_VER-$PY_VER-$PLAT.pex
                                 PEX_SCIE_FILENAME=pants.$PANTS_VER-$PY_VER-$PLAT
 
-                                mv dist/src.python.pants/pants-pex.pex dist/src.python.pants/$PEX_FILENAME
-                                mv dist/src.python.pants/pants-pex dist/src.python.pants/$PEX_SCIE_FILENAME
+                                mv $PEX_STEM.pex dist/src.python.pants/$PEX_FILENAME
+                                mv $PEX_STEM dist/src.python.pants/$PEX_SCIE_FILENAME
                                 echo "PEX_FILENAME=$PEX_FILENAME" | tee -a "$GITHUB_ENV"
                                 echo "PEX_SCIE_FILENAME=$PEX_SCIE_FILENAME" | tee -a "$GITHUB_ENV"
                                 """
@@ -1180,7 +1229,10 @@ def build_wheels_job(
                                     ),
                                 },
                             ]
-                            if platform == Platform.LINUX_X86_64
+                            # `testutil` is a pure-Python `py3-none-any` wheel, so both ABI lanes
+                            # produce an identical artifact. Upload it from a single lane to avoid
+                            # a duplicate release-asset name collision.
+                            if platform == Platform.LINUX_X86_64 and free_threaded
                             else []
                         ),
                     ]
@@ -1199,6 +1251,9 @@ def build_wheels_jobs(*, for_deploy_ref: str | None = None, needs: list[str] | N
         **build_wheels_job(Platform.LINUX_X86_64, for_deploy_ref, needs),
         **build_wheels_job(Platform.LINUX_ARM64, for_deploy_ref, needs),
         **build_wheels_job(Platform.MACOS14_ARM64, for_deploy_ref, needs),
+        **build_wheels_job(Platform.LINUX_X86_64, for_deploy_ref, needs, free_threaded=False),
+        **build_wheels_job(Platform.LINUX_ARM64, for_deploy_ref, needs, free_threaded=False),
+        **build_wheels_job(Platform.MACOS14_ARM64, for_deploy_ref, needs, free_threaded=False),
     }
 
 
@@ -1890,19 +1945,9 @@ PantsDumper.add_representer(str, _yaml_representer_pipes_if_multiline)
 
 
 def dump_yaml(data: object) -> str:
-    uses_comments = {pin.ref: pin.tag for pin in version_map.values() if pin.tag}
-
-    def annotate(line: str) -> str:
-        head, sep, ref = line.partition("uses: ")
-        if not sep:
-            return line
-        ref = ref.rstrip()
-        tag = uses_comments.get(ref)
-        return f"{head}uses: {ref} # {tag}" if tag else line
-
     result = yaml.dump(data, Dumper=PantsDumper)
     assert isinstance(result, str)
-    return "\n".join(annotate(line) for line in result.split("\n"))
+    return result
 
 
 def merge_ok(pr_jobs: list[str]) -> Jobs:
@@ -2080,6 +2125,16 @@ def main() -> None:
     else:
         for path, content in generated_yaml.items():
             path.write_text(content)
+        # Ensure that .github/workflows/actions.lock reflects any changes to the actions used.
+        try:
+            subprocess.run(["gh", "actions-lock", "--no-interactive"], check=True)
+        except FileNotFoundError:
+            die("The `gh` CLI is required to update .github/workflows/actions.lock.")
+        except subprocess.CalledProcessError:
+            die(
+                "`gh actions-lock` failed. If the extension is not installed, run:\n"
+                "  gh extension install github/gh-actions-lock"
+            )
 
 
 if __name__ == "__main__":

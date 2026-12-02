@@ -22,7 +22,7 @@ use fs::{
 use futures::stream::{BoxStream, StreamExt, TryStreamExt};
 use futures::{FutureExt, TryFutureExt, try_join};
 use hashing::Digest;
-use log::{debug, info};
+use log::{debug, info, warn};
 use nails::execution::ExitCode;
 use sandboxer::Sandboxer;
 use serde::Serialize;
@@ -717,6 +717,10 @@ pub async fn prepare_workdir(
         let mut mutable_paths = req.output_files.clone();
         mutable_paths.extend(req.output_directories.clone());
 
+        let materialize_error = |se: StoreError| {
+            CapturedWorkdirError::from(se.enrich(format!("An error occurred when attempting to materialize a working directory at {workdir_path:#?}").as_str()))
+        };
+
         if let Some(sandboxer) = sandboxer {
             debug!(
                 "Materializing via sandboxer to {:?}: {:#?}",
@@ -733,7 +737,7 @@ pub async fn prepare_workdir(
                     .record_digest_trie(digest_trie, true)
                     .await?;
             }
-            sandboxer
+            if sandboxer
                 .materialize_directory(
                     &workdir_path,
                     workdir_root_path,
@@ -741,11 +745,31 @@ pub async fn prepare_workdir(
                     &mutable_paths,
                 )
                 .await
-                .map_err(|e| {
-                    format!(
-                        "materialize_directory() request to sandboxer process failed: {e}"
+                .is_err()
+            {
+                // The sandboxer's error is text, so ask the store for the typed `MissingDigest`
+                // that backtracking needs. If nothing is missing, the input was stored since the
+                // failure, so retry once.
+                if let Err(se @ StoreError::MissingDigest(..)) = store
+                    .ensure_downloaded(HashSet::new(), HashSet::from([persisted_digest.clone()]))
+                    .await
+                {
+                    return Err(materialize_error(se));
+                }
+                sandboxer
+                    .materialize_directory(
+                        &workdir_path,
+                        workdir_root_path,
+                        &persisted_digest,
+                        &mutable_paths,
                     )
-                })?;
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "materialize_directory() request to sandboxer process failed: {e}"
+                        )
+                    })?;
+            }
         } else {
             debug!(
                 "Materializing directly to {:?}: {:#?}",
@@ -761,7 +785,7 @@ pub async fn prepare_workdir(
                     Permissions::Writable,
                 )
                 .await
-                .map_err(|se| CapturedWorkdirError::from(se.enrich(format!("An error occurred when attempting to materialize a working directory at {workdir_path:#?}").as_str())))?;
+                .map_err(materialize_error)?;
         }
 
         if let Some(executable_path) = maybe_executable_path {
@@ -826,9 +850,25 @@ impl AsyncDropSandbox {
 impl Drop for AsyncDropSandbox {
     fn drop(&mut self) {
         if let Some(sandbox) = self.2.take() {
-            let _background_cleanup = self.0.spawn_blocking(|| std::mem::drop(sandbox));
+            let _background_cleanup = self.0.spawn_blocking(move || {
+                if let Err(e) = remove_sandbox(sandbox) {
+                    warn!("{e}");
+                }
+            });
         }
     }
+}
+
+/// Delete a sandbox directory, reporting failure instead of silently leaking it (which is what
+/// dropping the `TempDir` does).
+pub(crate) fn remove_sandbox(sandbox: TempDir) -> Result<(), String> {
+    let path = sandbox.path().to_owned();
+    sandbox.close().map_err(|e| {
+        format!(
+            "Failed to delete local process execution dir {}: {e}",
+            path.display()
+        )
+    })
 }
 
 /// Create a file called __run.sh with the env, cwd and argv used by Pants to facilitate debugging.

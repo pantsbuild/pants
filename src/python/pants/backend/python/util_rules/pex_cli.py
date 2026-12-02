@@ -41,9 +41,9 @@ from pants.util.strutil import softwrap
 logger = logging.getLogger(__name__)
 
 
-_PEX_VERSION = "v2.98.4"
-_PEX_BINARY_HASH = "78d4bae9f6f4d7e63465e79aff2bd9b199a18340f1d6624cb5af236aa90218b6"
-_PEX_BINARY_SIZE = 5129912
+PEX_VERSION = "v2.104.1"
+PEX_BINARY_HASH = "09b82471a777606cc1b74af13c3a4c8d09982dfb2d448d5dd0ce5d408ea1035b"
+_PEX_BINARY_SIZE = 5408285
 
 
 class PexCli(TemplatedExternalTool):
@@ -51,9 +51,9 @@ class PexCli(TemplatedExternalTool):
     name = "pex"
     help = "The PEX (Python EXecutable) tool (https://github.com/pex-tool/pex)."
 
-    default_version = _PEX_VERSION
+    default_version = PEX_VERSION
     default_url_template = "https://github.com/pex-tool/pex/releases/download/{version}/pex"
-    version_constraints = ">=2.97.1,<3.0"
+    version_constraints = ">=2.104.1,<3.0"
 
     # extra args to be passed to the pex tool; note that they
     # are going to apply to all invocations of the pex tool.
@@ -68,7 +68,7 @@ class PexCli(TemplatedExternalTool):
     )
 
     default_known_versions = [
-        f"{_PEX_VERSION}|{platform}|{_PEX_BINARY_HASH}|{_PEX_BINARY_SIZE}"
+        f"{PEX_VERSION}|{platform}|{PEX_BINARY_HASH}|{_PEX_BINARY_SIZE}"
         for platform in ["macos_x86_64", "macos_arm64", "linux_x86_64", "linux_arm64"]
     ]
 

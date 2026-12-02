@@ -52,7 +52,7 @@ function determine_python() {
     which "${PY}" && return 0
   fi
 
-  version='3.14'
+  version='3.14t'
   interpreter_path="$(command -v "python${version}")"
   if [[ -z "${interpreter_path}" ]]; then
     echo "pants: Failed to find a Python ${version} interpreter" 1>&2 && return 1
@@ -69,8 +69,4 @@ function determine_python() {
 
 function is_macos_arm() {
   [[ $(uname -sm) == "Darwin arm64" ]]
-}
-
-function is_macos_big_sur() {
-  [[ $(uname) == "Darwin" && $(sw_vers -productVersion) = 11\.* ]]
 }

@@ -1111,7 +1111,7 @@ def _log_or_raise_unmatched_owners(
     msg = (
         f"{prefix} See {doc_url('docs/using-pants/key-concepts/targets-and-build-files')} for more information on target definitions."
         f"\n\nYou may want to run `{bin_name()} tailor` to autogenerate your BUILD files. See "
-        f"{doc_url('create-initial-build-files')}.{option_msg}"
+        f"{doc_url('docs/getting-started/initial-configuration')}.{option_msg}"
     )
 
     if owners_not_found_behavior == GlobMatchErrorBehavior.warn:
@@ -1429,9 +1429,25 @@ async def hydrate_sources(
         and issubclass(generate_request_type.output, request.for_sources_types)
     ]
     if request.enable_codegen and len(relevant_generate_request_types) > 1:
-        raise AmbiguousCodegenImplementationsException.create(
-            relevant_generate_request_types, for_sources_types=request.for_sources_types
-        )
+        # `for_sources_types` is ordered by the caller's preference (e.g. `compile_scala_source`
+        # requests `(ScalaSourceField, JavaSourceField)` to also accept Java sources coarsened
+        # into the same compile, but would rather generate Scala than Java from a shared codegen
+        # input like protobuf). If narrowing to the first `for_sources_types` entry that has any
+        # matching generator leaves exactly one candidate, use it instead of raising.
+        preferred_generate_request_types: list[type[GenerateSourcesRequest]] = []
+        for preferred_sources_type in request.for_sources_types:
+            preferred_generate_request_types = [
+                generate_request_type
+                for generate_request_type in relevant_generate_request_types
+                if issubclass(generate_request_type.output, preferred_sources_type)
+            ]
+            if preferred_generate_request_types:
+                break
+        if len(preferred_generate_request_types) != 1:
+            raise AmbiguousCodegenImplementationsException.create(
+                relevant_generate_request_types, for_sources_types=request.for_sources_types
+            )
+        relevant_generate_request_types = preferred_generate_request_types
     generate_request_type = next(iter(relevant_generate_request_types), None)
 
     # Now, determine if any of the `for_sources_types` may be used, either because the

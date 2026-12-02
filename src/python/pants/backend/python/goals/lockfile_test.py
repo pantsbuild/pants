@@ -32,6 +32,11 @@ from pants.util.ordered_set import FrozenOrderedSet
 from pants.util.strutil import strip_prefix
 
 
+def assert_exactly_one_trailing_newline(content: bytes, description: str) -> None:
+    assert content.endswith(b"\n"), f"{description} does not end with a newline"
+    assert not content.endswith(b"\n\n"), f"{description} ends with more than one newline"
+
+
 @pytest.fixture
 def rule_runner() -> PythonRuleRunner:
     rule_runner = PythonRuleRunner(
@@ -670,7 +675,7 @@ def test_uv_lockfile_generation(
                     ]
                 ),
                 find_links=FrozenOrderedSet([]),
-                interpreter_constraints=InterpreterConstraints(["CPython==3.14"]),
+                interpreter_constraints=InterpreterConstraints(["CPython==3.14.*"]),
                 resolve_name="test",
                 lockfile_dest="test.lock",
                 diff=False,
@@ -715,10 +720,11 @@ def test_uv_lockfile_generation(
     )
 
     # Verify the sidecar metadata.
+    assert_exactly_one_trailing_newline(by_path["test.lock.metadata"].content, "test.lock.metadata")
     metadata = json.loads(by_path["test.lock.metadata"].content.decode())
     assert metadata["version"] == 8
     assert metadata["lockfile_format"] == LockfileFormat.UV
-    assert metadata["valid_for_interpreter_constraints"] == ["CPython==3.14"]
+    assert metadata["valid_for_interpreter_constraints"] == ["CPython==3.14.*"]
     assert metadata["generated_with_requirements"] == [
         "ansicolors==1.1.8",
         "cowsay @ git+https://github.com/VaasuDevanS/cowsay-python@dcf7236f0b5ece9ed56e91271486e560526049cf",
@@ -730,7 +736,7 @@ def test_uv_lockfile_generation(
 
 
 def test_uv_lockfile_generation_with_sources(rule_runner: PythonRuleRunner) -> None:
-    # Regression test for https://github.com/pantsbuild/pants/issues/23442.
+    """Regression test for https://github.com/pantsbuild/pants/issues/23442."""
     rule_runner.set_options(
         [
             "--python-resolves={'test': 'test.lock'}",
@@ -751,7 +757,7 @@ def test_uv_lockfile_generation_with_sources(rule_runner: PythonRuleRunner) -> N
                     ]
                 ),
                 find_links=FrozenOrderedSet([]),
-                interpreter_constraints=InterpreterConstraints(["CPython==3.14"]),
+                interpreter_constraints=InterpreterConstraints(["CPython==3.14.*"]),
                 resolve_name="test",
                 lockfile_dest="test.lock",
                 diff=False,
@@ -767,6 +773,35 @@ def test_uv_lockfile_generation_with_sources(rule_runner: PythonRuleRunner) -> N
     packages = {pkg["name"]: pkg for pkg in lock_data.get("package", []) if "version" in pkg}
     assert "ansicolors" in packages
     assert packages["ansicolors"]["version"] == "1.1.8"
+
+
+def test_uv_lockfile_generation_with_target_find_links(rule_runner: PythonRuleRunner) -> None:
+    """Regression test for https://github.com/pantsbuild/pants/issues/23791."""
+    rule_runner.set_options(
+        ["--python-resolves={'test': 'test.lock'}"], env_inherit=PYTHON_BOOTSTRAP_ENV
+    )
+
+    result = rule_runner.request(
+        GenerateLockfileResult,
+        [
+            GenerateUvLockfile(
+                # Pants releases after 2.17 exist only on wheels.pantsbuild.org, not on PyPI.
+                requirements=FrozenOrderedSet(["pantsbuild.pants==2.29.0"]),
+                find_links=FrozenOrderedSet(["https://wheels.pantsbuild.org/simple"]),
+                interpreter_constraints=InterpreterConstraints(["CPython==3.11.*"]),
+                resolve_name="test",
+                lockfile_dest="test.lock",
+                diff=False,
+            )
+        ],
+    )
+    digest_contents = rule_runner.request(DigestContents, [result.digest])
+    by_path = {fc.path: fc for fc in digest_contents}
+    assert "test.lock" in by_path
+
+    lock_data = tomllib.loads(by_path["test.lock"].content.decode())
+    packages = {pkg["name"]: pkg for pkg in lock_data.get("package", []) if "version" in pkg}
+    assert packages["pantsbuild-pants"]["version"] == "2.29.0"
 
 
 def test_pex_lockfile_sync(rule_runner: PythonRuleRunner) -> None:
@@ -811,6 +846,9 @@ def test_pex_lockfile_sync(rule_runner: PythonRuleRunner) -> None:
         path_to_file_content = {fc.path: fc for fc in digest_contents}
         assert "test.lock" in path_to_file_content
         assert "test.lock.metadata" in path_to_file_content
+        assert_exactly_one_trailing_newline(
+            path_to_file_content["test.lock.metadata"].content, "test.lock.metadata"
+        )
         lock_data = json.loads(path_to_file_content["test.lock"].content.decode())
         package_to_version = {
             pkg["project_name"]: pkg["version"]
@@ -858,7 +896,7 @@ def test_uv_lockfile_sync(rule_runner: PythonRuleRunner) -> None:
         req = GenerateUvLockfile(
             requirements=reqs,
             find_links=FrozenOrderedSet([]),
-            interpreter_constraints=InterpreterConstraints(["CPython==3.14"]),
+            interpreter_constraints=InterpreterConstraints(["CPython==3.14.*"]),
             resolve_name="test",
             lockfile_dest="test.lock",
             diff=False,
@@ -876,6 +914,9 @@ def test_uv_lockfile_sync(rule_runner: PythonRuleRunner) -> None:
         path_to_file_content = {fc.path: fc for fc in digest_contents}
         assert "test.lock" in path_to_file_content
         assert "test.lock.metadata" in path_to_file_content
+        assert_exactly_one_trailing_newline(
+            path_to_file_content["test.lock.metadata"].content, "test.lock.metadata"
+        )
         lock_data = tomllib.loads(path_to_file_content["test.lock"].content.decode())
         package_to_version = {pkg["name"]: pkg["version"] for pkg in lock_data.get("package", [])}
         del package_to_version["pants-lockfile-for-test"]

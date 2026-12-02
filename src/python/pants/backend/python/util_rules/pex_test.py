@@ -185,7 +185,7 @@ def test_pex_environment(rule_runner: RuleRunner, pex_type: type[Pex | VenvPex])
             "--subprocess-environment-env-vars=LANG",  # Value should come from environment.
             "--subprocess-environment-env-vars=ftp_proxy=dummyproxy",
         ),
-        interpreter_constraints=InterpreterConstraints(["CPython>=3.8"]),
+        interpreter_constraints=InterpreterConstraints(["CPython==3.11.*"]),
         env={"LANG": "es_PY.UTF-8"},
     )
 
@@ -247,7 +247,7 @@ def test_pex_working_directory(tmp_path: Path, pex_type: type[Pex | VenvPex]) ->
         pex_type=pex_type,
         main=EntryPoint("main"),
         sources=sources,
-        interpreter_constraints=InterpreterConstraints(["CPython>=3.8"]),
+        interpreter_constraints=InterpreterConstraints(["CPython==3.11.*"]),
     )
 
     pex_process_type = PexProcess if isinstance(pex_data.pex, Pex) else VenvPexProcess
@@ -536,6 +536,101 @@ def test_build_pex_from_uv_lockfile(rule_runner: RuleRunner) -> None:
     assert b"ok" in res.stdout
 
 
+def test_build_pex_from_uv_lockfile_with_uv_platforms(rule_runner: RuleRunner) -> None:
+    # markupsafe has per-platform native extensions (_speedups), which we use to verify that
+    # the resulting multiplatform PEX contains platform-specific artifacts for both targets.
+    ic = InterpreterConstraints(["CPython>=3.12,<3.13"])
+    rule_runner.set_options(
+        [
+            "--python-resolves={'test': 'test.lock'}",
+            "--python-resolves-to-uv-platforms={'test': ['x86_64-manylinux_2_34', 'aarch64-apple-darwin']}",
+        ],
+        env_inherit=PYTHON_BOOTSTRAP_ENV,
+    )
+    gen_result = rule_runner.request(
+        GenerateLockfileResult,
+        [
+            GenerateUvLockfile(
+                requirements=FrozenOrderedSet(["markupsafe==3.0.2"]),
+                find_links=FrozenOrderedSet([]),
+                interpreter_constraints=ic,
+                resolve_name="test",
+                lockfile_dest="test.lock",
+                diff=False,
+            )
+        ],
+    )
+    digest_contents = rule_runner.request(DigestContents, [gen_result.digest])
+    rule_runner.write_files({fc.path: fc.content for fc in digest_contents})
+
+    lock = Lockfile("test.lock", url_description_of_origin="test uv lockfile", resolve_name="test")
+    pex_data = create_pex_and_get_all_data(
+        rule_runner,
+        pex_type=VenvPex,
+        requirements=EntireLockfile(lock),
+        interpreter_constraints=ic,
+        layout=PexLayout.ZIPAPP,
+        internal_only=False,
+        additional_pants_args=(
+            "--python-resolves={'test': 'test.lock'}",
+            "--python-resolves-to-uv-platforms={'test': ['x86_64-manylinux_2_34', 'aarch64-apple-darwin']}",
+        ),
+    )
+
+    speedup_files = [f for f in pex_data.files if "_speedups" in f]
+    assert any("cp312-cp312-manylinux" in f for f in speedup_files), (
+        f"Expected linux markupsafe native extension; got: {speedup_files}"
+    )
+    assert any("cp312-cp312-macosx" in f for f in speedup_files), (
+        f"Expected macosx markupsafe native extension; got: {speedup_files}"
+    )
+
+
+def test_build_pex_from_uv_lockfile_subset(rule_runner: RuleRunner) -> None:
+    ic = InterpreterConstraints(["CPython==3.14.*"])
+    pants_args = (
+        "--python-resolves={'test': 'test.lock'}",
+        "--no-python-create-venv-repository-from-entire-lockfile",
+    )
+    rule_runner.set_options(pants_args, env_inherit=PYTHON_BOOTSTRAP_ENV)
+    gen_result = rule_runner.request(
+        GenerateLockfileResult,
+        [
+            GenerateUvLockfile(
+                requirements=FrozenOrderedSet(
+                    ["ansicolors==1.1.8", "python-dateutil==2.9.0.post0"]
+                ),
+                find_links=FrozenOrderedSet([]),
+                interpreter_constraints=ic,
+                resolve_name="test",
+                lockfile_dest="test.lock",
+                diff=False,
+            )
+        ],
+    )
+    digest_contents = rule_runner.request(DigestContents, [gen_result.digest])
+    rule_runner.write_files({fc.path: fc.content for fc in digest_contents})
+
+    pex_data = create_pex_and_get_all_data(
+        rule_runner,
+        requirements=PexRequirements(
+            ["python-dateutil==2.9.0.post0"], from_superset=Resolve("test", False)
+        ),
+        interpreter_constraints=ic,
+        layout=PexLayout.ZIPAPP,
+        additional_pants_args=pants_args,
+    )
+
+    dists = {Requirement(d).name for d in pex_data.info["requirements"]}
+    assert dists == {"python-dateutil"}
+    res = subprocess.run(
+        [pex_data.local_path, "-c", "import dateutil; import six; print('ok')"],
+        capture_output=True,
+    )
+    assert res.returncode == 0, res.stderr.decode()
+    assert b"ok" in res.stdout
+
+
 def test_entry_point(rule_runner: RuleRunner) -> None:
     entry_point = "pydoc"
     pex_info = create_pex_and_get_pex_info(rule_runner, main=EntryPoint(entry_point))
@@ -740,8 +835,8 @@ def test_venv_pex_resolve_info(rule_runner: RuleRunner, pex_type: type[Pex | Ven
 
 
 def test_determine_pex_python_and_platforms() -> None:
-    hardcoded_python = PythonExecutable("/hardcoded/python")
-    discovered_python = PythonExecutable("/discovered/python")
+    hardcoded_python = PythonExecutable("/hardcoded/python", fingerprint="00" * 32)
+    discovered_python = PythonExecutable("/discovered/python", fingerprint="00" * 32)
     ics = InterpreterConstraints(["==3.8"])
 
     def assert_setup(
@@ -816,15 +911,15 @@ def test_setup_pex_requirements() -> None:
     lockfile_digest = rule_runner.make_snapshot_of_empty_files([lockfile_path]).digest
     lockfile_obj = Lockfile(lockfile_path, url_description_of_origin="foo", resolve_name="resolve")
 
-    def create_loaded_lockfile(is_pex_lock: bool) -> LoadedLockfile:
+    def create_loaded_lockfile(
+        lockfile_format: LockfileFormat = LockfileFormat.PEX,
+    ) -> LoadedLockfile:
         return LoadedLockfile(
             lockfile_digest,
             lockfile_path,
             metadata=None,
             requirement_estimate=2,
-            lockfile_format=LockfileFormat.PEX
-            if is_pex_lock
-            else LockfileFormat.CONSTRAINTS_DEPRECATED,
+            lockfile_format=lockfile_format,
             as_constraints_strings=None,
             original_lockfile=lockfile_obj,
         )
@@ -833,7 +928,7 @@ def test_setup_pex_requirements() -> None:
         requirements: PexRequirements | EntireLockfile,
         expected: _BuildPexRequirementsSetup,
         *,
-        is_pex_lock: bool = True,
+        lockfile_format: LockfileFormat = LockfileFormat.PEX,
         include_find_links: bool = False,
     ) -> None:
         request = PexRequest(
@@ -858,6 +953,7 @@ def test_setup_pex_requirements() -> None:
                     sources=FrozenOrderedSet(),
                     lock_style="universal",
                     complete_platforms=(),
+                    uv_platforms=(),
                     uploaded_prior_to=None,
                 ),
                 "pants.backend.python.util_rules.pex.get_req_strings": lambda _: PexRequirementsInfo(
@@ -870,7 +966,7 @@ def test_setup_pex_requirements() -> None:
                 ),
                 "pants.engine.intrinsics.create_digest": lambda _: constraints_digest,
                 "pants.backend.python.util_rules.pex_requirements.load_lockfile": lambda _: create_loaded_lockfile(
-                    is_pex_lock
+                    lockfile_format
                 ),
                 "pants.backend.python.util_rules.pex_requirements.get_lockfile_for_resolve": lambda _: lockfile_obj,
             },
@@ -899,6 +995,9 @@ def test_setup_pex_requirements() -> None:
         ),
     )
 
+    # Nothing to resolve, so no repository args that could make the cache key path-dependent.
+    assert_setup(PexRequirements(), _BuildPexRequirementsSetup([], [], 0))
+
     # Pex lockfile.
     assert_setup(
         EntireLockfile(lockfile_obj, complete_req_strings=reqs),
@@ -911,7 +1010,16 @@ def test_setup_pex_requirements() -> None:
         _BuildPexRequirementsSetup(
             [lockfile_digest], ["--requirement", lockfile_path, "--no-transitive", *pip_args], 2
         ),
-        is_pex_lock=False,
+        lockfile_format=LockfileFormat.CONSTRAINTS_DEPRECATED,
+    )
+
+    # UV lockfile.
+    assert_setup(
+        EntireLockfile(lockfile_obj, complete_req_strings=reqs),
+        _BuildPexRequirementsSetup(
+            [], [], 2, uv_lockfile=create_loaded_lockfile(LockfileFormat.UV)
+        ),
+        lockfile_format=LockfileFormat.UV,
     )
 
     # Subset of Pex lockfile.

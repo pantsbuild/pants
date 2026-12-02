@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Mapping
 from textwrap import dedent
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -15,7 +17,6 @@ from pants.build_graph.address import BuildFileAddressRequest, MaybeAddress, Res
 from pants.build_graph.build_file_aliases import BuildFileAliases
 from pants.core.target_types import GenericTarget, ResourceTarget
 from pants.engine.addresses import Address, AddressInput, BuildFileAddress
-from pants.engine.env_vars import CompleteEnvironmentVars, EnvironmentVars
 from pants.engine.fs import DigestContents, FileContent
 from pants.engine.internals.build_files import (
     AddressFamilyDir,
@@ -28,11 +29,10 @@ from pants.engine.internals.build_files import (
 )
 from pants.engine.internals.defaults import BuildFileDefaults, ParametrizeDefault
 from pants.engine.internals.dep_rules import MaybeBuildFileDependencyRulesImplementation
-from pants.engine.internals.mapper import AddressFamily
+from pants.engine.internals.mapper import AddressFamily, AddressMap
 from pants.engine.internals.parametrize import Parametrize
 from pants.engine.internals.parser import BuildFilePreludeSymbols, BuildFileSymbolInfo, Parser
 from pants.engine.internals.scheduler import ExecutionError
-from pants.engine.internals.session import SessionValues
 from pants.engine.internals.synthetic_targets import SyntheticAddressMap, SyntheticAddressMaps
 from pants.engine.internals.target_adaptor import TargetAdaptor, TargetAdaptorRequest
 from pants.engine.target import (
@@ -73,7 +73,6 @@ def test_parse_address_family_empty() -> None:
             RegisteredTargetTypes({}),
             UnionMembership.empty(),
             MaybeBuildFileDependencyRulesImplementation(None),
-            SessionValues({CompleteEnvironmentVars: CompleteEnvironmentVars({})}),
         ],
         mock_calls={
             "pants.engine.intrinsics.get_digest_contents": lambda __implicitly: DigestContents(
@@ -83,8 +82,6 @@ def test_parse_address_family_empty() -> None:
             "pants.engine.internals.build_files.parse_address_family": lambda *_: OptionalAddressFamily(
                 "/dev"
             ),
-            "pants.core.util_rules.env_vars.environment_vars_subset": lambda _1,
-            _2: EnvironmentVars({}),
         },
     )
     assert optional_af.path == "/dev/null"
@@ -112,7 +109,6 @@ def test_extend_synthetic_target() -> None:
             RegisteredTargetTypes({"resource": ResourceTarget}),
             UnionMembership.empty(),
             MaybeBuildFileDependencyRulesImplementation(None),
-            SessionValues({CompleteEnvironmentVars: CompleteEnvironmentVars({})}),
         ],
         mock_calls={
             "pants.engine.intrinsics.get_digest_contents": lambda __implicitly: DigestContents(
@@ -153,8 +149,6 @@ def test_extend_synthetic_target() -> None:
                     ),
                 ),
             ),
-            "pants.core.util_rules.env_vars.environment_vars_subset": lambda _1,
-            _2: EnvironmentVars({}),
         },
     )
     assert optional_af.path == "/foo"
@@ -972,6 +966,96 @@ def test_default_plugin_field_bootstrap() -> None:
     # Parse the root BUILD file.
     address_family = rule_runner.request(AddressFamily, [AddressFamilyDir("")])
     assert dict(tags=("ok",)) == dict(address_family.defaults["mock_tgt"])
+
+
+def test_each_build_file_parsed_once() -> None:
+    # A directory's family is requested for its own targets, and again as a parent of its
+    # subdirectories (which inherit its `__defaults__` and dependency rules): both requests must
+    # reach the same memoized parse. (The root is left out: it is requested as `.` by the parent
+    # lookup, and as `""` for its own targets.)
+    rule_runner = RuleRunner(
+        rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
+        target_types=[MockTgt],
+    )
+    rule_runner.write_files(
+        {
+            "BUILD": "__defaults__(all=dict(tags=['root']))",
+            "a/BUILD": "mock_tgt()",
+            "a/b/BUILD": "mock_tgt()",
+        }
+    )
+    with mock.patch.object(AddressMap, "parse", wraps=AddressMap.parse) as parse:
+        for directory in ("a/b", "a"):
+            rule_runner.request(AddressFamily, [AddressFamilyDir(directory)])
+    assert Counter(call.args[0] for call in parse.call_args_list) == {
+        "BUILD": 1,
+        "a/BUILD": 1,
+        "a/b/BUILD": 1,
+    }
+
+
+def test_build_files_not_reparsed_for_unrelated_session_values() -> None:
+    # Each run gets new session values (e.g. `PANTSD_RUNTRACKER_CLIENT_START_TIME` in the client
+    # environment): that alone must not re-parse BUILD files.
+    rule_runner = RuleRunner(
+        rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
+        target_types=[MockTgt],
+    )
+    rule_runner.write_files({"a/BUILD": "mock_tgt()"})
+    rule_runner.set_options([], env={"UNRELATED": "1"})
+    rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+
+    rule_runner.set_options([], env={"UNRELATED": "2"})
+    with mock.patch.object(AddressMap, "parse", wraps=AddressMap.parse) as parse:
+        rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+    assert parse.call_count == 0
+
+
+def test_build_files_reparsed_when_referenced_env_var_changes() -> None:
+    rule_runner = RuleRunner(
+        rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
+        target_types=[MockTgt],
+    )
+    rule_runner.write_files(
+        {
+            "a/BUILD": "mock_tgt(description=env('MOCK_DESC'))",
+            "b/BUILD": "mock_tgt()",
+        }
+    )
+
+    def description() -> Any:
+        family = rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+        return family.name_to_target_adaptors["a"][1].kwargs["description"]
+
+    rule_runner.set_options([], env={"MOCK_DESC": "one"})
+    assert description() == "one"
+    rule_runner.request(AddressFamily, [AddressFamilyDir("b")])
+
+    rule_runner.set_options([], env={"MOCK_DESC": "two"})
+    with mock.patch.object(AddressMap, "parse", wraps=AddressMap.parse) as parse:
+        assert description() == "two"
+        rule_runner.request(AddressFamily, [AddressFamilyDir("b")])
+    assert Counter(call.args[0] for call in parse.call_args_list) == {"a/BUILD": 1}
+
+
+def test_build_files_not_reparsed_when_referenced_env_var_is_unchanged() -> None:
+    rule_runner = RuleRunner(
+        rules=[QueryRule(AddressFamily, [AddressFamilyDir])],
+        target_types=[MockTgt],
+    )
+    rule_runner.write_files({"a/BUILD": "mock_tgt(description=env('MOCK_DESC'))"})
+
+    def description() -> Any:
+        family = rule_runner.request(AddressFamily, [AddressFamilyDir("a")])
+        return family.name_to_target_adaptors["a"][1].kwargs["description"]
+
+    rule_runner.set_options([], env={"MOCK_DESC": "one", "UNRELATED": "1"})
+    assert description() == "one"
+
+    rule_runner.set_options([], env={"MOCK_DESC": "one", "UNRELATED": "2"})
+    with mock.patch.object(AddressMap, "parse", wraps=AddressMap.parse) as parse:
+        assert description() == "one"
+    assert parse.call_count == 0
 
 
 def test_environment_target_macro_field_value() -> None:
