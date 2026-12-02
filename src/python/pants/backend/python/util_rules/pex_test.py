@@ -185,7 +185,7 @@ def test_pex_environment(rule_runner: RuleRunner, pex_type: type[Pex | VenvPex])
             "--subprocess-environment-env-vars=LANG",  # Value should come from environment.
             "--subprocess-environment-env-vars=ftp_proxy=dummyproxy",
         ),
-        interpreter_constraints=InterpreterConstraints(["CPython>=3.8"]),
+        interpreter_constraints=InterpreterConstraints(["CPython==3.11.*"]),
         env={"LANG": "es_PY.UTF-8"},
     )
 
@@ -247,7 +247,7 @@ def test_pex_working_directory(tmp_path: Path, pex_type: type[Pex | VenvPex]) ->
         pex_type=pex_type,
         main=EntryPoint("main"),
         sources=sources,
-        interpreter_constraints=InterpreterConstraints(["CPython>=3.8"]),
+        interpreter_constraints=InterpreterConstraints(["CPython==3.11.*"]),
     )
 
     pex_process_type = PexProcess if isinstance(pex_data.pex, Pex) else VenvPexProcess
@@ -566,6 +566,7 @@ def test_build_pex_from_uv_lockfile_with_uv_platforms(rule_runner: RuleRunner) -
     lock = Lockfile("test.lock", url_description_of_origin="test uv lockfile", resolve_name="test")
     pex_data = create_pex_and_get_all_data(
         rule_runner,
+        pex_type=VenvPex,
         requirements=EntireLockfile(lock),
         interpreter_constraints=ic,
         layout=PexLayout.ZIPAPP,
@@ -577,12 +578,57 @@ def test_build_pex_from_uv_lockfile_with_uv_platforms(rule_runner: RuleRunner) -
     )
 
     speedup_files = [f for f in pex_data.files if "_speedups" in f]
-    assert any("linux" in f for f in speedup_files), (
+    assert any("cp312-cp312-manylinux" in f for f in speedup_files), (
         f"Expected linux markupsafe native extension; got: {speedup_files}"
     )
-    assert any("macosx" in f for f in speedup_files), (
+    assert any("cp312-cp312-macosx" in f for f in speedup_files), (
         f"Expected macosx markupsafe native extension; got: {speedup_files}"
     )
+
+
+def test_build_pex_from_uv_lockfile_subset(rule_runner: RuleRunner) -> None:
+    ic = InterpreterConstraints(["CPython==3.14.*"])
+    pants_args = (
+        "--python-resolves={'test': 'test.lock'}",
+        "--no-python-create-venv-repository-from-entire-lockfile",
+    )
+    rule_runner.set_options(pants_args, env_inherit=PYTHON_BOOTSTRAP_ENV)
+    gen_result = rule_runner.request(
+        GenerateLockfileResult,
+        [
+            GenerateUvLockfile(
+                requirements=FrozenOrderedSet(
+                    ["ansicolors==1.1.8", "python-dateutil==2.9.0.post0"]
+                ),
+                find_links=FrozenOrderedSet([]),
+                interpreter_constraints=ic,
+                resolve_name="test",
+                lockfile_dest="test.lock",
+                diff=False,
+            )
+        ],
+    )
+    digest_contents = rule_runner.request(DigestContents, [gen_result.digest])
+    rule_runner.write_files({fc.path: fc.content for fc in digest_contents})
+
+    pex_data = create_pex_and_get_all_data(
+        rule_runner,
+        requirements=PexRequirements(
+            ["python-dateutil==2.9.0.post0"], from_superset=Resolve("test", False)
+        ),
+        interpreter_constraints=ic,
+        layout=PexLayout.ZIPAPP,
+        additional_pants_args=pants_args,
+    )
+
+    dists = {Requirement(d).name for d in pex_data.info["requirements"]}
+    assert dists == {"python-dateutil"}
+    res = subprocess.run(
+        [pex_data.local_path, "-c", "import dateutil; import six; print('ok')"],
+        capture_output=True,
+    )
+    assert res.returncode == 0, res.stderr.decode()
+    assert b"ok" in res.stdout
 
 
 def test_entry_point(rule_runner: RuleRunner) -> None:
@@ -789,8 +835,8 @@ def test_venv_pex_resolve_info(rule_runner: RuleRunner, pex_type: type[Pex | Ven
 
 
 def test_determine_pex_python_and_platforms() -> None:
-    hardcoded_python = PythonExecutable("/hardcoded/python")
-    discovered_python = PythonExecutable("/discovered/python")
+    hardcoded_python = PythonExecutable("/hardcoded/python", fingerprint="00" * 32)
+    discovered_python = PythonExecutable("/discovered/python", fingerprint="00" * 32)
     ics = InterpreterConstraints(["==3.8"])
 
     def assert_setup(
@@ -948,6 +994,9 @@ def test_setup_pex_requirements() -> None:
             [constraints_digest], [*reqs, *pip_args, "--constraints", "__constraints.txt"], 2
         ),
     )
+
+    # Nothing to resolve, so no repository args that could make the cache key path-dependent.
+    assert_setup(PexRequirements(), _BuildPexRequirementsSetup([], [], 0))
 
     # Pex lockfile.
     assert_setup(

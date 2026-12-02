@@ -82,7 +82,7 @@ COURSIER_FETCH_WRAPPER_SCRIPT = textwrap.dedent(  # noqa: PNT20
     shift
 
     working_dir="$(pwd)"
-    "$coursier_exe" fetch {repos_args} \
+    "$coursier_exe" {jvm_options_args} fetch {repos_args} \
         --json-output-file="$json_output_file" \
         "${{@//{coursier_working_directory}/$working_dir}}"
     {mkdir} -p classpath
@@ -112,8 +112,12 @@ class CoursierSubsystem(TemplatedExternalTool):
     name = "coursier"
     help = "A dependency resolver for the Maven ecosystem. (https://get-coursier.io/)"
 
-    default_version = "v2.1.24"
+    default_version = "v2.1.27"
     default_known_versions = [
+        "v2.1.27|linux_arm64 |dc85935416e54047233a9ffa449636b02673c5d8bbb6468e949f2f4350f80df1|29340146",
+        "v2.1.27|linux_x86_64|9bf62b300a043260f39bc738ddb90dd02a1d2cc998931251614e1749d3231e07|30036399",
+        "v2.1.27|macos_arm64 |468a4c08483d77f8896b33bcf474e303f716ad43a3f7fb9639cc1112fca9dc1f|29095465|https://github.com/coursier/coursier/releases/download/v2.1.27/cs-aarch64-apple-darwin.gz",
+        "v2.1.27|macos_x86_64|93ba2bf488a5b5d54fa4d3a3187334420a753fb6c752a54b1586a14a0c55ee6c|29088712",
         "v2.1.24|linux_arm64 |96b4c7580d253b6999a40e94413ca6c4a9bd2339ecce4754ac31a26d1a12fcbf|21534519|https://github.com/VirtusLab/coursier-m1/releases/download/v2.1.24/cs-aarch64-pc-linux.gz",
         "v2.1.24|linux_x86_64|d2c0572a17fb6146ea65349b59dd216b38beff60ae22bce6e549867c6ed2eda6|23366878",
         "v2.1.24|macos_arm64 |8f47594eb62dea25af913c8932d1f1d86a3a9c8e1262925b63852635390a3f43|21541383|https://github.com/VirtusLab/coursier-m1/releases/download/v2.1.24/cs-aarch64-apple-darwin.gz",
@@ -137,9 +141,12 @@ class CoursierSubsystem(TemplatedExternalTool):
     default_url_platform_mapping = {
         # By default we pull x86 binaries for Mac, since arm binaries
         # are unavailable for older supported versions of coursier. They work fine with rosetta.
-        # For recent versions, arm binaries for mac and linux are available
-        # at https://github.com/VirtusLab/coursier-m1/
-        # Set the fifth field in known_versions to pull from this alternative source.
+        # For recent versions, the arm binary for mac is selected by setting the fifth field in
+        # known_versions to its URL: the entries for v2.1.6 through v2.1.24 point at
+        # https://github.com/VirtusLab/coursier-m1/, later ones at the main Coursier releases.
+        # The arm binary for linux is pulled from VirtusLab/coursier-m1 in the same way for
+        # v2.1.6 through v2.1.24. From v2.1.25 it is published in the main Coursier releases, so
+        # it needs no such URL.
         "macos_arm64": "x86_64-apple-darwin",
         "macos_x86_64": "x86_64-apple-darwin",
         "linux_arm64": "aarch64-pc-linux",
@@ -176,6 +183,41 @@ class CoursierSubsystem(TemplatedExternalTool):
         ),
     )
 
+    jvm_options = StrListOption(
+        advanced=True,
+        help=softwrap(
+            """
+            Extra JVM options to pass to Coursier.
+
+            Coursier is distributed as a GraalVM native image. It bundles its own trust
+            store from build time and does not read the `HTTP_PROXY`/`HTTPS_PROXY`
+            environment variables, so a custom CA or proxy must be supplied as JVM system
+            properties on Coursier's own command line. Without this option there is no way
+            to do that, and Coursier fails to fetch artifacts and JDKs in environments
+            with a TLS-inspecting proxy or without direct internet access.
+
+            Each value is passed to Coursier prefixed with `-J`; the prefix is added
+            automatically if you omit it. For example, both
+            `-Djavax.net.ssl.trustStore=/etc/pki/java/cacerts` and
+            `-J-Djavax.net.ssl.trustStore=/etc/pki/java/cacerts` are passed to Coursier as
+            `-J-Djavax.net.ssl.trustStore=/etc/pki/java/cacerts`.
+
+            These options apply to every Coursier invocation, including JDK provisioning.
+            They are unrelated to `[jvm].global_options`, which applies to the JVM
+            processes Pants runs, not to Coursier itself.
+
+            See https://get-coursier.io/docs/other-proxy.
+            """
+        ),
+    )
+
+    @property
+    def normalized_jvm_options(self) -> tuple[str, ...]:
+        """`jvm_options` with the `-J` prefix Coursier requires, added where absent."""
+        return tuple(
+            option if option.startswith("-J") else f"-J{option}" for option in self.jvm_options
+        )
+
     def generate_exe(self, plat: Platform) -> str:
         tool_version = self.known_version(plat)
         url = (tool_version and tool_version.url_override) or self.generate_url(plat)
@@ -192,6 +234,7 @@ class Coursier:
     _digest: Digest
     repos: FrozenOrderedSet[str]
     jvm_index: str
+    jvm_options: tuple[str, ...]
     _append_only_caches: FrozenDict[str, str]
 
     bin_dir: ClassVar[str] = "__coursier"
@@ -203,10 +246,18 @@ class Coursier:
     working_directory_placeholder: ClassVar[str] = "___COURSIER_WORKING_DIRECTORY___"
 
     def args(self, args: Iterable[str], *, wrapper: Iterable[str] = ()) -> tuple[str, ...]:
+        # `jvm_options` must precede Coursier's subcommand, so it cannot simply be prepended
+        # to `args`. When a `wrapper` is used, the Coursier exe path is consumed by the
+        # wrapper script as a positional argument rather than being invoked directly here,
+        # so inserting the options at this point would shift the wrapper's own arguments.
+        # In that case the wrapper is responsible for passing them: they are templated into
+        # `COURSIER_FETCH_WRAPPER_SCRIPT` as `jvm_options_args`.
+        jvm_options = () if wrapper else self.jvm_options
         return (
             self.post_process_stderr,
             *wrapper,
             os.path.join(self.bin_dir, self.coursier.exe),
+            *jvm_options,
             *args,
         )
 
@@ -232,6 +283,11 @@ class Coursier:
             # extracted JDK tarballs go here
             "COURSIER_ARCHIVE_CACHE": f"{self.cache_dir}/arc",
             "COURSIER_JVM_CACHE": f"{self.cache_dir}/v1",
+            # From v2.1.25, Coursier applies the mirrors of the user's Maven `settings.xml` on
+            # top of the repositories it is given explicitly. The repositories to resolve from
+            # should only come from `[coursier].repos`, so turn that off. Older versions ignore
+            # this variable.
+            "COURSIER_MAVEN_SETTINGS": "false",
         }
 
     @property
@@ -284,7 +340,9 @@ async def setup_coursier(
     repos_args = (
         " ".join(f"-r={shlex.quote(repo)}" for repo in coursier_subsystem.repos) + " --no-default"
     )
+    jvm_options = coursier_subsystem.normalized_jvm_options
     coursier_wrapper_script = COURSIER_FETCH_WRAPPER_SCRIPT.format(
+        jvm_options_args=" ".join(shlex.quote(option) for option in jvm_options),
         repos_args=repos_args,
         coursier_working_directory=Coursier.working_directory_placeholder,
         python_path=shlex.quote(python.path),
@@ -333,6 +391,7 @@ async def setup_coursier(
         ),
         repos=FrozenOrderedSet(coursier_subsystem.repos),
         jvm_index=coursier_subsystem.jvm_index,
+        jvm_options=jvm_options,
         _append_only_caches=python.APPEND_ONLY_CACHES,
     )
 

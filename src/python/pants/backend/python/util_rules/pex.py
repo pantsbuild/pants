@@ -18,6 +18,7 @@ from typing import TypeVar
 import packaging.specifiers
 import packaging.version
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from pants.backend.python.subsystems import uv as uv_subsystem
 from pants.backend.python.subsystems.setup import PythonSetup
@@ -417,26 +418,7 @@ async def find_interpreter(
                     *interpreter_constraints.generate_pex_arg_list(),
                     "--",
                     "-c",
-                    # N.B.: The following code snippet must be compatible with Python 2.7 and
-                    # Python 3.5+.
-                    #
-                    # When hashing, we pick 8192 for efficiency of reads and fingerprint updates
-                    # (writes) since it's a common OS buffer size and an even multiple of the
-                    # hash block size.
-                    dedent(
-                        """\
-                    import hashlib, os, sys
-
-                    python = os.path.realpath(sys.executable)
-                    print(python)
-
-                    hasher = hashlib.sha256()
-                    with open(python, "rb") as fp:
-                      for chunk in iter(lambda: fp.read(8192), b""):
-                          hasher.update(chunk)
-                    print(hasher.hexdigest())
-                    """
-                    ),
+                    PythonExecutable.self_identity_script,
                 ),
                 level=LogLevel.DEBUG,
                 cache_scope=env_target.executable_search_path_cache_scope(),
@@ -724,6 +706,9 @@ async def _setup_pex_requirements(
             concurrency_available,
         )
 
+    if not reqs_info.req_strings:
+        return _BuildPexRequirementsSetup([], [], concurrency_available)
+
     # We use pip to perform a normal resolve.
     digests = []
     argv = [
@@ -806,6 +791,7 @@ async def build_pex(
         req_strings = ()
 
     venv_repos: list[VenvRepository] = []
+    python: PythonExecutable | None = None
     if requirements_setup.uv_lockfile is not None:
         if request.platforms:
             raise ValueError(
@@ -836,12 +822,20 @@ async def build_pex(
                 )
             )
 
+        if not python_setup.create_venv_repository_from_entire_lockfile and req_strings:
+            dependency_groups = tuple(
+                sorted({canonicalize_name(Requirement(r).name) for r in req_strings})
+            )
+        else:
+            dependency_groups = tuple()
+
         venv_repos = list(
             await concurrently(
                 create_venv_repository_from_uv_lockfile(
                     VenvFromUvLockfileRequest(
                         lockfile=requirements_setup.uv_lockfile,
                         python=python,
+                        dependency_groups=dependency_groups,
                         uv_platform=uv_platform,
                     ),
                     **implicitly(),
@@ -936,6 +930,7 @@ async def build_pex(
 
     pex_process = await setup_pex_cli_process(
         PexCliProcess(
+            interpreter=python,
             subcommand=(),
             extra_args=argv,
             additional_input_digest=merged_digest,

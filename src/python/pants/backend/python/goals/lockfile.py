@@ -6,7 +6,7 @@ from __future__ import annotations
 import itertools
 import os.path
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from operator import itemgetter
 from typing import cast
 
@@ -43,7 +43,12 @@ from pants.backend.python.util_rules.pex_requirements import (
     load_lockfile,
     strip_comments_from_pex_json_lockfile,
 )
-from pants.backend.python.util_rules.uv import UvEnvironment, generate_pyproject_toml
+from pants.backend.python.util_rules.uv import (
+    UvEnvironment,
+    generate_pyproject_toml,
+    relativize_local_find_links,
+)
+from pants.base.build_root import BuildRoot
 from pants.base.glob_match_error_behavior import GlobMatchErrorBehavior
 from pants.core.goals.generate_lockfiles import (
     DEFAULT_TOOL_LOCKFILE,
@@ -351,6 +356,7 @@ async def generate_uv_lockfile(
     generate_lockfiles_subsystem: GenerateLockfilesSubsystem,
     downloaded_uv: DownloadedUv,
     uv_env: UvEnvironment,
+    buildroot: BuildRoot,
     level: LogLevel,
 ) -> GenerateLockfileResult:
     if not req.interpreter_constraints:
@@ -364,11 +370,19 @@ async def generate_uv_lockfile(
     )
     resolve_config.validate_for_uv(req.resolve_name)
 
+    resolve_find_links, resolve_local_find_links_globs = relativize_local_find_links(
+        resolve_config.find_links, buildroot.path
+    )
+    extra_find_links, extra_local_find_links_globs = relativize_local_find_links(
+        req.find_links, buildroot.path
+    )
+    find_links = (*resolve_find_links, *extra_find_links)
     pyproject_content = generate_pyproject_toml(
         req.resolve_name,
         req.interpreter_constraints,
         req.requirements,
         indexes=resolve_config.indexes,
+        find_links=find_links,
         sources=resolve_config.sources,
     )
 
@@ -382,7 +396,12 @@ async def generate_uv_lockfile(
         # So we just need to make sure it is. There are no special flags to specify.
         lockfile = await get_lockfile_for_resolve(Resolve(req.resolve_name, False), **implicitly())
         try:
-            loaded_lockfile = await load_lockfile(LoadedLockfileRequest(lockfile), **implicitly())
+            # We don't need the num requirements estimate, and computing it requires parsing the TOML,
+            # which may fail if the existing lockfile is malformed. We prefer to pass it through
+            # to uv and let it do with it what it may.
+            loaded_lockfile = await load_lockfile(
+                LoadedLockfileRequest(lockfile, estimate_num_requirements=False), **implicitly()
+            )
             if (
                 isinstance(metadata_v8 := loaded_lockfile.metadata, PythonLockfileMetadataV8)
                 and metadata_v8.lockfile_format == LockfileFormat.UV
@@ -407,7 +426,7 @@ async def generate_uv_lockfile(
             # is generated.
             pass
 
-    uv_config = resolve_config.uv_config(extra_find_links=req.find_links)
+    uv_config = replace(resolve_config, find_links=find_links).uv_config()
 
     uv_config_digest = await create_digest(
         CreateDigest(
@@ -417,9 +436,13 @@ async def generate_uv_lockfile(
             ]
         )
     )
-
+    find_links_digest = await path_globs_to_digest(
+        PathGlobs((*resolve_local_find_links_globs.globs, *extra_local_find_links_globs.globs))
+    )
     input_digest = await merge_digests(
-        MergeDigests([downloaded_uv.digest, uv_config_digest, existing_uv_lock_digest])
+        MergeDigests(
+            [downloaded_uv.digest, uv_config_digest, existing_uv_lock_digest, find_links_digest]
+        )
     )
 
     result = await execute_process_or_raise(
