@@ -678,7 +678,10 @@ fn test_config_path_discovery() {
     assert_eq!(
         vec!["pants.other.toml"],
         OptionParser::new(
-            Args::new(vec![format!("--pants-config-files=['{}']", config_path)]),
+            Args::new(vec![format!(
+                "--pants-config-files=['{}']",
+                config_path.replace('\\', "\\\\")
+            )]),
             Env { env: btreemap! {} },
             None,
             false,
@@ -841,7 +844,10 @@ fn test_spec_files() {
 
 #[test]
 fn test_munge_bin_name() {
-    let buildroot = BuildRoot::for_path(PathBuf::from("/my/repo"));
+    let abs_root = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+    let buildroot = BuildRoot::for_path(abs_root.join("my").join("repo"));
+    let abs = |p: &str| abs_root.join(p).to_str().unwrap().to_owned();
+    let rel = |p: &str| PathBuf::from(".").join(p).to_str().unwrap().to_owned();
 
     let munge = |input: &str, expected: &str| {
         assert_eq!(
@@ -854,11 +860,11 @@ fn test_munge_bin_name() {
     munge("pantsv2", "pantsv2");
     munge("bin/pantsv2", "bin/pantsv2");
     munge("./pants", "./pants");
-    munge(buildroot.join("pants").to_str().unwrap(), "./pants");
+    munge(buildroot.join("pants").to_str().unwrap(), &rel("pants"));
     munge(
         buildroot.join("bin").join("pants").to_str().unwrap(),
-        "./bin/pants",
+        &rel(PathBuf::from("bin").join("pants").to_str().unwrap()),
     );
-    munge("/foo/pants", "pants");
-    munge("/foo/bar/pants", "pants");
+    munge(&abs("foo/pants"), "pants");
+    munge(&abs("foo/bar/pants"), "pants");
 }

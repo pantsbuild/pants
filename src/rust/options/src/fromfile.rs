@@ -9,7 +9,6 @@ use log::warn;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -68,8 +67,8 @@ impl ExpansionRequest {
                 (None, suffix.to_string())
             } else {
                 let (path, trail) = match suffix.rsplit_once(":") {
-                    Some((p, t)) => (p, Some(t)),
-                    None => (suffix, None),
+                    Some((p, t)) if !is_drive_prefix(p) => (p, Some(t)),
+                    _ => (suffix, None),
                 };
                 let (path, optional) = match path.strip_prefix('?') {
                     Some(subsuffix) => (subsuffix, true),
@@ -95,6 +94,13 @@ impl ExpansionRequest {
             (None, value)
         }
     }
+}
+
+// Whether `s` is a Windows drive letter (optionally preceded by the `?` optional marker),
+// i.e., whether the colon after it begins an absolute path like `C:\foo`, rather than a trail.
+fn is_drive_prefix(s: &str) -> bool {
+    let s = s.strip_prefix('?').unwrap_or(s);
+    cfg!(windows) && s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic()
 }
 
 fn try_deserialize<DE: DeserializeOwned>(
@@ -319,7 +325,7 @@ impl FromfileExpander {
     }
 
     pub fn add_to_sha256(&self, hasher: &mut Sha256) {
-        hasher.update(self.build_root.as_os_str().as_bytes());
+        hasher.update(self.build_root.as_os_str().as_encoded_bytes());
     }
 }
 
@@ -338,4 +344,12 @@ pub(crate) mod test_util {
         fromfile.flush().unwrap();
         (tmpdir, fromfile_path)
     }
+
+    // The OS's error message for reading a nonexistent file whose parent directory also doesn't
+    // exist (e.g., `/does/not/exist`), which differs by platform.
+    #[cfg(unix)]
+    pub(crate) const NOT_FOUND_ERR: &str = "No such file or directory (os error 2)";
+    #[cfg(windows)]
+    pub(crate) const NOT_FOUND_ERR: &str =
+        "The system cannot find the path specified. (os error 3)";
 }
