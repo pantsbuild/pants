@@ -3,7 +3,7 @@
 
 use crate::env::{Env, EnvReader};
 use crate::fromfile::FromfileExpander;
-use crate::fromfile::test_util::write_fromfile;
+use crate::fromfile::test_util::{NOT_FOUND_ERR, write_fromfile};
 use crate::{DictEdit, DictEditAction, option_id};
 use crate::{ListEdit, ListEditAction, OptionId, OptionsSource, Val};
 use maplit::hashmap;
@@ -320,8 +320,9 @@ fn test_dict_fromfile() {
 fn test_nonexistent_required_fromfile() {
     let env = env([("PANTS_FOO", "@/does/not/exist")]);
     let err = env.get_string(&option_id!("foo")).unwrap_err();
-    assert!(
-        err.starts_with("Problem reading /does/not/exist for PANTS_FOO: No such file or directory")
+    assert_eq!(
+        format!("Problem reading /does/not/exist for PANTS_FOO: {NOT_FOUND_ERR}"),
+        err
     );
 }
 

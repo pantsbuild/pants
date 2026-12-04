@@ -15,7 +15,7 @@ use crate::{
 
 use crate::config::{Config, ConfigReader};
 use crate::fromfile::FromfileExpander;
-use crate::fromfile::test_util::write_fromfile;
+use crate::fromfile::test_util::{NOT_FOUND_ERR, write_fromfile};
 use tempfile::TempDir;
 
 fn maybe_config(file_content: &str) -> Result<ConfigReader, String> {
@@ -401,9 +401,10 @@ fn test_dict_fromfile() {
 fn test_nonexistent_required_fromfile() {
     let conf = config("[GLOBAL]\nfoo = '@/does/not/exist'\n");
     let err = conf.get_string(&option_id!("foo")).unwrap_err();
-    assert!(err.starts_with(
-        "Problem reading /does/not/exist for [GLOBAL] foo: No such file or directory"
-    ));
+    assert_eq!(
+        format!("Problem reading /does/not/exist for [GLOBAL] foo: {NOT_FOUND_ERR}"),
+        err
+    );
 }
 
 #[test]
