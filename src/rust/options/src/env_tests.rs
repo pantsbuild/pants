@@ -8,8 +8,12 @@ use crate::{DictEdit, DictEditAction, option_id};
 use crate::{ListEdit, ListEditAction, OptionId, OptionsSource, Val};
 use maplit::hashmap;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fmt::Debug;
+
+#[cfg(unix)]
+use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 
 fn env<'a, I: IntoIterator<Item = (&'a str, &'a str)>>(vars: I) -> EnvReader {
     EnvReader::new(
@@ -23,11 +27,9 @@ fn env<'a, I: IntoIterator<Item = (&'a str, &'a str)>>(vars: I) -> EnvReader {
 }
 
 #[test]
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
 fn test_capture_lossy() {
     // OsString::from_vec(Vec[u8]) requires unix.
-    use std::os::unix::ffi::OsStringExt;
-
     let fake_vars: Vec<(OsString, OsString)> = vec![
         ("GOOD_KEY1".into(), "GOOD_VALUE".into()),
         (

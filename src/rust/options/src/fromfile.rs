@@ -9,7 +9,6 @@ use log::warn;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -319,7 +318,7 @@ impl FromfileExpander {
     }
 
     pub fn add_to_sha256(&self, hasher: &mut Sha256) {
-        hasher.update(self.build_root.as_os_str().as_bytes());
+        hasher.update(self.build_root.as_os_str().as_encoded_bytes());
     }
 }
 
