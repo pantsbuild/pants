@@ -73,3 +73,23 @@ test_shell_command(
     execution_dependencies=[":all_rust_source_files"],
     workdir="/",
 )
+
+files(
+    name="rust_test_sources",
+    sources=["**/*tests.rs"],
+)
+
+# Use the repository wrapper for its pinned Rust toolchain and bootstrap Python.
+# Running in the checkout also lets the steps share Cargo's incremental build outputs.
+run_shell_command(
+    name="check-local-store",
+    workdir="/",
+    execution_dependencies=[":rust_sources", ":rust_test_sources", ":rust-toolchain"],
+    command="""
+        set -e
+        ./cargo fmt --all --check
+        ./cargo clippy --locked -p store -p sharded_lmdb --all-targets -- -D warnings
+        ./cargo check --locked -p engine --features extension-module
+        ./cargo test --locked -p store -p sharded_lmdb
+    """,
+)

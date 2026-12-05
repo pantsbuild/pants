@@ -31,9 +31,10 @@ use workunit_store::ObservationMetric;
 // for somewhere between 2 and 3 uses of the corresponding entry to "break even".
 const LARGE_FILE_SIZE_LIMIT: usize = 512 * 1024;
 
-/// Trait for the underlying storage, which is either a ShardedLMDB or a ShardedFS.
+/// Fingerprint-keyed storage for the local content store. The generic read callback lets
+/// callers consume borrowed bytes while the backend still holds its read transaction.
 #[async_trait]
-trait UnderlyingByteStore {
+pub trait UnderlyingByteStore: Send + Sync + std::fmt::Debug {
     async fn exists_batch(
         &self,
         fingerprints: Vec<Fingerprint>,
@@ -44,6 +45,7 @@ trait UnderlyingByteStore {
         Ok(exists.contains(&fingerprint))
     }
 
+    /// Renew the lease on an entry. A sufficiently fresh lease may be left in place.
     async fn lease(&self, fingerprint: Fingerprint) -> Result<(), String>;
 
     async fn remove(&self, fingerprint: Fingerprint) -> Result<bool, String>;
@@ -63,13 +65,14 @@ trait UnderlyingByteStore {
         src: PathBuf,
     ) -> Result<(), String>;
 
+    /// Return `None` for a missing entry. Propagate any error returned by the callback.
     async fn load_bytes_with<
         T: Send + 'static,
         F: FnMut(&[u8]) -> Result<T, String> + Send + Sync + 'static,
     >(
         &self,
         fingerprint: Fingerprint,
-        mut f: F,
+        f: F,
     ) -> Result<Option<T>, String>;
 
     async fn aged_fingerprints(&self) -> Result<Vec<AgedFingerprint>, String>;
@@ -531,12 +534,13 @@ impl UnderlyingByteStore for ShardedFSDB {
 
 /// A best-effort limit on the number of concurrent attempts to open files.
 #[derive(Debug)]
-struct FileSource {
+pub struct FileSource {
     open_files: Semaphore,
 }
 
 impl FileSource {
-    async fn open_readonly(
+    /// Open a source file for reading. Hold the returned permit until the file is closed.
+    pub async fn open_readonly(
         &self,
         path: &Path,
     ) -> Result<(tokio::fs::File, SemaphorePermit<'_>), String> {

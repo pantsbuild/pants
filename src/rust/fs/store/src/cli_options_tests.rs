@@ -10,7 +10,7 @@ use clap::Parser;
 use tempfile::TempDir;
 use testutil::data::TestData;
 
-use crate::{LocalOptions, Store, StoreCliOpt};
+use crate::{LocalOptions, LocalStoreBackend, Store, StoreCliOpt};
 
 #[test]
 fn test_to_cli_args() {
@@ -74,12 +74,14 @@ fn new_local_only_roundtrips_local_options() {
         directories_max_size_bytes: 3002,
         lease_time: Duration::from_secs(3003),
         shard_count: 2,
+        backend: LocalStoreBackend::Lmdb,
     };
     let local = StoreCliOpt::new_local_only(PathBuf::from("some/path"), &options).local_options();
     assert_eq!(local.files_max_size_bytes, 3001);
     assert_eq!(local.directories_max_size_bytes, 3002);
     assert_eq!(local.lease_time, Duration::from_secs(3003));
     assert_eq!(local.shard_count, 2);
+    assert_eq!(local.backend, options.backend);
 }
 
 /// A process that opens the store from `StoreCliOpt` (e.g. the sandboxer) must see what the
