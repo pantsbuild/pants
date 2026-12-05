@@ -73,15 +73,18 @@ mod remote_tests;
 // Consumers of this crate shouldn't need to worry about the exact crate structure that comes
 // together to make a store.
 pub use cli_options::StoreCliOpt;
+mod backend;
+pub use backend::{LocalStoreRoot, ShardedStore};
 pub use local::{FileSource, UnderlyingByteStore};
 pub use remote_provider::{RemoteProvider, RemoteStoreOptions};
 
 /// Backend to use for local cache storage.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(clap::ValueEnum, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LocalStoreBackend {
     /// Use the sharded LMDB store.
     #[default]
     Lmdb,
+    Heed,
 }
 
 pub struct LocalOptions {
@@ -401,6 +404,31 @@ impl Store {
             local: local::ByteStore::new_with_options(executor, path, options)?,
             remote: None,
             immutable_inputs_base: Some(immutable_inputs_base.to_path_buf()),
+        })
+    }
+
+    pub fn local_store_root(&self) -> &LocalStoreRoot {
+        self.local.root()
+    }
+
+    pub fn local_only_for_backend(
+        executor: task_executor::Executor,
+        path: &Path,
+        backend: LocalStoreBackend,
+        compact: bool,
+    ) -> Result<Self, String> {
+        let root = LocalStoreRoot::open(path, backend, compact)?;
+        Ok(Self {
+            local: local::ByteStore::with_root(
+                executor,
+                root,
+                LocalOptions {
+                    backend,
+                    ..Default::default()
+                },
+            )?,
+            remote: None,
+            immutable_inputs_base: None,
         })
     }
 

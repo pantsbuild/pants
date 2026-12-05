@@ -596,13 +596,6 @@ impl Core {
             || exec_strategy_opts.remote_cache_read
             || exec_strategy_opts.remote_cache_write;
 
-        std::fs::create_dir_all(&local_store_options.store_dir).map_err(|e| {
-            format!(
-                "Error making directory {:?}: {:?}",
-                local_store_options.store_dir, e
-            )
-        })?;
-
         let full_store = Self::make_store(
             &executor,
             &local_store_options,
@@ -614,8 +607,8 @@ impl Core {
         .await
         .map_err(|e| format!("Could not initialize Store: {e:?}"))?;
 
-        let local_cache = PersistentCache::new(
-            &local_store_options.store_dir,
+        let local_cache = PersistentCache::with_root(
+            full_store.local_store_root(),
             // TODO: Rename.
             local_store_options.process_cache_max_size_bytes,
             executor.clone(),
@@ -647,6 +640,7 @@ impl Core {
             StoreCliOpt::new_local_only(local_store_options.store_dir.to_owned(), &local_options)
         } else {
             StoreCliOpt {
+                local_store_backend: local_options.backend,
                 local_store_path: Some(local_store_options.store_dir.clone()),
                 local_store_files_max_size_bytes: Some(local_options.files_max_size_bytes),
                 local_store_directories_max_size_bytes: Some(

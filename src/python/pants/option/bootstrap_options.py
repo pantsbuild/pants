@@ -66,6 +66,7 @@ class LocalStoreBackend(Enum):
     """Which backend to use for the local store."""
 
     LMDB = "lmdb"
+    HEED = "heed"
 
 
 class RemoteProvider(Enum):
@@ -1321,7 +1322,13 @@ class BootstrapOptions:
         advanced=True,
         daemon=True,
         default=DEFAULT_LOCAL_STORE_OPTIONS.backend,
-        help="The storage backend for the local cache.",
+        help=softwrap(
+            """
+            The storage backend for the local cache. The opt-in heed backend starts with a cold
+            cache in the heed subdirectory of `--local-store-dir`. Keeping both caches uses
+            additional disk space. Switching back to lmdb reuses the original cache.
+            """
+        ),
     )
     _named_caches_dir = StrOption(
         advanced=True,

@@ -32,7 +32,7 @@ python_tests(
 
 resources(
     name="native_engine",
-    sources=["native_engine.so", "native_engine.so.metadata"],
+    sources=["native_engine.so", "native_engine.so.metadata", "heed-licenses.txt"],
 )
 
 resources(name="fs_test_data", sources=["fs_test_data/fs_test.tar", "fs_test_data/tls/rsa/*"])

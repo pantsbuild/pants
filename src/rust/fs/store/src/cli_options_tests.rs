@@ -15,6 +15,7 @@ use crate::{LocalOptions, LocalStoreBackend, Store, StoreCliOpt};
 #[test]
 fn test_to_cli_args() {
     let opts = StoreCliOpt {
+        local_store_backend: LocalStoreBackend::Heed,
         local_store_path: Some(PathBuf::from("some/path")),
         local_store_files_max_size_bytes: Some(2001),
         local_store_directories_max_size_bytes: Some(2002),
@@ -74,7 +75,7 @@ fn new_local_only_roundtrips_local_options() {
         directories_max_size_bytes: 3002,
         lease_time: Duration::from_secs(3003),
         shard_count: 2,
-        backend: LocalStoreBackend::Lmdb,
+        backend: LocalStoreBackend::Heed,
     };
     let local = StoreCliOpt::new_local_only(PathBuf::from("some/path"), &options).local_options();
     assert_eq!(local.files_max_size_bytes, 3001);
@@ -88,8 +89,15 @@ fn new_local_only_roundtrips_local_options() {
 /// process that created those options stored, even when the store was not opened with defaults.
 #[tokio::test]
 async fn create_store_uses_local_options() {
+    for backend in [LocalStoreBackend::Lmdb, LocalStoreBackend::Heed] {
+        check_create_store(backend).await;
+    }
+}
+
+async fn check_create_store(backend: LocalStoreBackend) {
     let dir = TempDir::new().unwrap();
     let options = || LocalOptions {
+        backend,
         shard_count: 1,
         ..LocalOptions::default()
     };

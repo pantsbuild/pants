@@ -19,10 +19,17 @@ def parse_bootstrap_options(*args: str) -> OptionValueContainer:
     ).bootstrap_options.for_global_scope()
 
 
-@pytest.mark.parametrize("args", [(), ("--local-store-backend=lmdb",)])
-def test_local_store_backend(args: tuple[str, ...]) -> None:
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ((), LocalStoreBackend.LMDB),
+        (("--local-store-backend=lmdb",), LocalStoreBackend.LMDB),
+        (("--local-store-backend=heed",), LocalStoreBackend.HEED),
+    ],
+)
+def test_local_store_backend(args: tuple[str, ...], expected: LocalStoreBackend) -> None:
     options = parse_bootstrap_options(*args)
-    assert LocalStoreOptions.from_options(options).backend is LocalStoreBackend.LMDB
+    assert LocalStoreOptions.from_options(options).backend is expected
 
 
 def test_local_store_backend_cli_rejects_sqlite() -> None:

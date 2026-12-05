@@ -68,6 +68,7 @@ async fn main() {
 
     match execute(
     &Command::new("fs_util")
+      .subcommand(Command::new("storage-licenses").about("Show license notices for the bundled heed storage backend."))
       .subcommand(
         Command::new("file")
           .subcommand(
@@ -216,7 +217,7 @@ Destination must not exist before this command is run.",
         )
         .subcommand(
           Command::new("gc")
-              .about("Garbage collect the on-disk store. Note that after running this command, any processes with an open store (e.g. a pantsd) may need to re-initialize their store.")
+              .about("Garbage collect the on-disk store. Note that after running this command, any processes with an open store (e.g. a pantsd) may need to re-initialize their store. Heed compaction requires exclusive access and returns a busy error while the store is in use.")
               .arg(
                 Arg::new("target-size-bytes")
                     .value_parser(value_parser!(usize))
@@ -225,6 +226,10 @@ Destination must not exist before this command is run.",
                     .required(true),
               )
         )
+      .arg(
+        Arg::new("local-store-backend").long("local-store-backend")
+          .value_parser(clap::value_parser!(store::LocalStoreBackend)).default_value("lmdb")
+      )
       .arg(
         Arg::new("local-store-path")
           .num_args(1)
@@ -331,14 +336,25 @@ Destination must not exist before this command is run.",
 // TODO: Sure, it's a bit long...
 #[allow(clippy::cognitive_complexity)]
 async fn execute(top_match: &clap::ArgMatches) -> Result<(), ExitError> {
+    if top_match.subcommand_name() == Some("storage-licenses") {
+        print!("{}", include_str!("../../../sharded_heed/LICENSES.txt"));
+        return Ok(());
+    }
     let store_dir = top_match
         .get_one::<String>("local-store-path")
         .map(PathBuf::from)
         .unwrap_or_else(Store::default_path);
     let runtime = task_executor::Executor::new();
     let (store, store_has_remote) = {
-        let local_only = Store::local_only(runtime.clone(), &store_dir)
-            .map_err(|e| format!("Failed to open/create store for directory {store_dir:?}: {e}"))?;
+        let local_only = Store::local_only_for_backend(
+            runtime.clone(),
+            &store_dir,
+            *top_match
+                .get_one::<store::LocalStoreBackend>("local-store-backend")
+                .unwrap(),
+            top_match.subcommand_name() == Some("gc"),
+        )
+        .map_err(|e| format!("Failed to open/create store for directory {store_dir:?}: {e}"))?;
         let (store_result, store_has_remote) = match top_match.get_one::<String>("server-address") {
             Some(cas_address) => {
                 let chunk_size_bytes = *top_match.get_one("chunk-bytes").unwrap();

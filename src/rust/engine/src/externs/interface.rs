@@ -437,9 +437,10 @@ impl PyLocalStoreOptions {
         }
         let backend = match backend.as_str() {
             "lmdb" => store::LocalStoreBackend::Lmdb,
+            "heed" => store::LocalStoreBackend::Heed,
             _ => {
                 return Err(PyValueError::new_err(format!(
-                    "Invalid local store backend: {backend}. Must be 'lmdb'"
+                    "Invalid local store backend: {backend}. Expected 'lmdb' or 'heed'"
                 )));
             }
         };

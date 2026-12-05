@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::{LocalStoreRoot, ShardedStore};
 use async_oncecell::OnceCell;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -16,7 +17,6 @@ use hashing::{
     AgedFingerprint, Digest, EMPTY_DIGEST, Fingerprint, async_copy_and_hash, async_verified_copy,
 };
 use parking_lot::Mutex;
-use sharded_lmdb::ShardedLmdb;
 use std::os::unix::fs::PermissionsExt;
 use task_executor::Executor;
 use tempfile::Builder;
@@ -89,72 +89,12 @@ pub trait UnderlyingByteStore: Send + Sync + std::fmt::Debug {
     }
 }
 
-#[async_trait]
-impl UnderlyingByteStore for ShardedLmdb {
-    async fn exists_batch(
-        &self,
-        fingerprints: Vec<Fingerprint>,
-    ) -> Result<HashSet<Fingerprint>, String> {
-        self.exists_batch(fingerprints).await
-    }
-
-    async fn lease(&self, fingerprint: Fingerprint) -> Result<(), String> {
-        self.lease(fingerprint).await
-    }
-
-    async fn remove(&self, fingerprint: Fingerprint) -> Result<bool, String> {
-        self.remove(fingerprint).await
-    }
-
-    async fn store_bytes_batch(
-        &self,
-        items: Vec<(Fingerprint, Bytes)>,
-        initial_lease: bool,
-    ) -> Result<(), String> {
-        self.store_bytes_batch(items, initial_lease).await
-    }
-    async fn store(
-        &self,
-        initial_lease: bool,
-        src_is_immutable: bool,
-        expected_digest: Digest,
-        _file_source: &FileSource,
-        src: PathBuf,
-    ) -> Result<(), String> {
-        self.store(
-            initial_lease,
-            src_is_immutable,
-            expected_digest,
-            move || {
-                // NB: This file access is bounded by the number of blocking threads on the runtime, and
-                // so we don't bother to acquire against the file handle limit in this case.
-                std::fs::File::open(&src)
-            },
-        )
-        .await
-    }
-
-    async fn load_bytes_with<
-        T: Send + 'static,
-        F: FnMut(&[u8]) -> Result<T, String> + Send + Sync + 'static,
-    >(
-        &self,
-        fingerprint: Fingerprint,
-        f: F,
-    ) -> Result<Option<T>, String> {
-        self.load_bytes_with(fingerprint, f).await
-    }
-
-    async fn aged_fingerprints(&self) -> Result<Vec<AgedFingerprint>, String> {
-        self.all_fingerprints().await
-    }
-}
-
 // We shard so there isn't a plethora of entries in one single dir.
 //
 // TODO: Add Arc'd inner struct to reduce clone costs.
 #[derive(Debug, Clone)]
 pub(crate) struct ShardedFSDB {
+    store_root: LocalStoreRoot,
     root: PathBuf,
     executor: Executor,
     lease_time: Duration,
@@ -346,22 +286,22 @@ impl UnderlyingByteStore for ShardedFSDB {
         let results = join_all(
             fingerprints
                 .iter()
-                .map(|fingerprint| tokio::fs::metadata(self.get_path(*fingerprint))),
+                .map(|fingerprint| tokio::fs::symlink_metadata(self.get_path(*fingerprint))),
         )
         .await;
-        let existing = results
-            .iter()
-            .zip(fingerprints)
-            .filter_map(|(result, fingerprint)| {
-                if result.is_ok() {
-                    Some(fingerprint)
-                } else {
-                    None
+        let mut existing = HashSet::new();
+        for (result, fingerprint) in results.into_iter().zip(fingerprints) {
+            if let Ok(metadata) = result {
+                if !metadata.is_file() {
+                    return Err(format!(
+                        "Invalid immutable file at {:?}",
+                        self.get_path(fingerprint)
+                    ));
                 }
-            })
-            .collect::<Vec<_>>();
-
-        Ok(HashSet::from_iter(existing))
+                existing.insert(fingerprint);
+            }
+        }
+        Ok(existing)
     }
 
     async fn lease(&self, fingerprint: Fingerprint) -> Result<(), String> {
@@ -370,14 +310,18 @@ impl UnderlyingByteStore for ShardedFSDB {
         let renew_before = SystemTime::now() - self.lease_time / 2;
         self.executor
             .spawn_blocking(move || {
-                if std::fs::metadata(&path)
+                if std::fs::symlink_metadata(&path)
                     .and_then(|metadata| metadata.modified())
                     .is_ok_and(|mtime| mtime > renew_before)
                 {
                     return Ok(());
                 }
-                fs_set_times::set_mtime(&path, fs_set_times::SystemTimeSpec::SymbolicNow)
-                    .map_err(|e| format!("Failed to extend mtime of {path:?}: {e}"))
+                fs_set_times::set_symlink_times(
+                    &path,
+                    None,
+                    Some(fs_set_times::SystemTimeSpec::SymbolicNow),
+                )
+                .map_err(|e| format!("Failed to extend mtime of {path:?}: {e}"))
             })
             .await
             .map_err(|e| format!("`lease` task failed: {e}"))
@@ -458,7 +402,12 @@ impl UnderlyingByteStore for ShardedFSDB {
         fingerprint: Fingerprint,
         mut f: F,
     ) -> Result<Option<T>, String> {
-        if let Ok(mut file) = tokio::fs::File::open(self.get_path(fingerprint)).await {
+        if let Ok(mut file) = tokio::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.get_path(fingerprint))
+            .await
+        {
             // TODO: Use mmap instead of copying into user-space.
             let mut contents: Vec<u8> = vec![];
             file.read_to_end(&mut contents)
@@ -485,6 +434,9 @@ impl UnderlyingByteStore for ShardedFSDB {
                     for entry in shards {
                         let shard =
                             entry.map_err(|e| format!("Error iterating dir {root:?}: {e}."))?;
+                        if !shard.file_type().map_err(|e| e.to_string())?.is_dir() {
+                            return Err(format!("Invalid immutable shard at {:?}", shard.path()));
+                        }
                         let large_files = std::fs::read_dir(shard.path())
                             .map_err(|e| format!("Failed to read shard directory: {e}."))?;
                         for entry in large_files {
@@ -500,6 +452,11 @@ impl UnderlyingByteStore for ShardedFSDB {
                             let (length, mtime) = large_file
                                 .metadata()
                                 .and_then(|metadata| {
+                                    if !metadata.is_file() {
+                                        return Err(std::io::Error::other(
+                                            "Invalid immutable cache file",
+                                        ));
+                                    }
                                     let length = metadata.len();
                                     let mtime = metadata.modified()?;
                                     Ok((length, mtime))
@@ -566,8 +523,8 @@ struct InnerStore {
     // Store directories separately from files because:
     //  1. They may have different lifetimes.
     //  2. It's nice to know whether we should be able to parse something as a proto.
-    file_lmdb: Result<Arc<ShardedLmdb>, String>,
-    directory_lmdb: Result<Arc<ShardedLmdb>, String>,
+    file_lmdb: Result<Arc<ShardedStore>, String>,
+    directory_lmdb: Result<Arc<ShardedStore>, String>,
     file_fsdb: ShardedFSDB,
     file_source: FileSource,
     lease_time: Duration,
@@ -587,9 +544,20 @@ impl ByteStore {
         path: P,
         options: super::LocalOptions,
     ) -> Result<ByteStore, String> {
-        let root = path.as_ref();
-        let lmdb_files_root = root.join("files");
-        let lmdb_directories_root = root.join("directories");
+        let root = LocalStoreRoot::open(path.as_ref(), options.backend, false)?;
+        Self::with_root(executor, root, options)
+    }
+
+    pub(crate) fn root(&self) -> &LocalStoreRoot {
+        &self.inner.file_fsdb.store_root
+    }
+
+    pub(crate) fn with_root(
+        executor: task_executor::Executor,
+        store_root: LocalStoreRoot,
+        options: super::LocalOptions,
+    ) -> Result<Self, String> {
+        let root = store_root.path();
         let fsdb_files_root = root.join("immutable").join("files");
 
         std::fs::create_dir_all(root)
@@ -597,25 +565,32 @@ impl ByteStore {
         std::fs::create_dir_all(&fsdb_files_root)
             .map_err(|e| format!("Failed to create {}: {e}", fsdb_files_root.display()))?;
 
+        let open = |name, max_size| {
+            store_root
+                .open_shards(
+                    name,
+                    max_size,
+                    executor.clone(),
+                    options.lease_time,
+                    options.shard_count,
+                )
+                .map(Arc::new)
+        };
+        let file_lmdb = open("files", options.files_max_size_bytes);
+        let directory_lmdb = open("directories", options.directories_max_size_bytes);
+        // Preserve lazy error reporting for legacy stores. Opting into heed must surface an
+        // unusable existing database at startup so the caller can switch back immediately.
+        if options.backend == super::LocalStoreBackend::Heed {
+            file_lmdb.as_ref().map_err(Clone::clone)?;
+            directory_lmdb.as_ref().map_err(Clone::clone)?;
+        }
+
         Ok(ByteStore {
             inner: Arc::new(InnerStore {
-                file_lmdb: ShardedLmdb::new(
-                    lmdb_files_root,
-                    options.files_max_size_bytes,
-                    executor.clone(),
-                    options.lease_time,
-                    options.shard_count,
-                )
-                .map(Arc::new),
-                directory_lmdb: ShardedLmdb::new(
-                    lmdb_directories_root,
-                    options.directories_max_size_bytes,
-                    executor.clone(),
-                    options.lease_time,
-                    options.shard_count,
-                )
-                .map(Arc::new),
+                file_lmdb,
+                directory_lmdb,
                 file_fsdb: ShardedFSDB {
+                    store_root,
                     executor: executor,
                     root: fsdb_files_root,
                     lease_time: options.lease_time,
@@ -728,6 +703,9 @@ impl ByteStore {
         target_bytes: usize,
         shrink_behavior: ShrinkBehavior,
     ) -> Result<usize, String> {
+        if shrink_behavior == ShrinkBehavior::Compact {
+            self.root().check_compaction()?;
+        }
         let mut used_bytes: usize = 0;
         let mut fingerprints_by_expired_ago = BinaryHeap::new();
 
@@ -919,13 +897,19 @@ impl ByteStore {
                 EntryType::Directory => self.inner.directory_lmdb.clone()?,
                 EntryType::File => self.inner.file_lmdb.clone()?,
             };
-            let _ = dbs
-                .store(initial_lease, src_is_immutable, digest, move || {
-                    // NB: This file access is bounded by the number of blocking threads on the runtime, and
-                    // so we don't bother to acquire against the file handle limit in this case.
-                    std::fs::File::open(&src)
-                })
+            let write = dbs
+                .store(
+                    initial_lease,
+                    src_is_immutable,
+                    digest,
+                    &self.inner.file_source,
+                    src,
+                )
                 .await;
+            // The legacy path historically treats this streaming cache write as best effort.
+            if matches!(dbs.as_ref(), ShardedStore::Heed(_)) {
+                write?;
+            }
         }
 
         Ok(digest)

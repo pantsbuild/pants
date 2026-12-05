@@ -1,0 +1,22 @@
+[package]
+name = "sharded_heed"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+bytes = { workspace = true }
+hashing = { path = "../hashing" }
+heed = { workspace = true }
+page_size = { workspace = true }
+parking_lot = { workspace = true }
+sharded_lmdb = { path = "../sharded_lmdb" }
+task_executor = { path = "../task_executor" }
+
+[dev-dependencies]
+libc = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
+
+[lints]
+workspace = true
