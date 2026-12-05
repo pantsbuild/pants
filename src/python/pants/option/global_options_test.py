@@ -168,7 +168,7 @@ def test_plugins_is_daemon_fingerprinted() -> None:
     assert "plugins" in daemon_fingerprinted
 
 
-def test_local_store_sizing_options_are_daemon_fingerprinted() -> None:
+def test_local_store_options_are_daemon_fingerprinted() -> None:
     ob = OptionsBootstrapper.create(
         args=["--pants-config-files=[]"],
         env={},
@@ -181,6 +181,7 @@ def test_local_store_sizing_options_are_daemon_fingerprinted() -> None:
         )
     }
     assert {
+        "local_store_backend",
         "local_store_shard_count",
         "local_store_processes_max_size_bytes",
         "local_store_files_max_size_bytes",
