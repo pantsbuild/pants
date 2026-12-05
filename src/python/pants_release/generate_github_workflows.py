@@ -1131,7 +1131,7 @@ def build_wheels_job(
                     "run": f"./pants package src/python/pants:pants-pex@parametrize={abi}",
                     "env": {
                         **helper.platform_env(),
-                        # Building the scie queries the GitHub API for PBS releases. 
+                        # Building the scie queries the GitHub API for PBS releases.
                         # Authenticate to avoid rate limits.
                         "SCIENCE_AUTH_API_GITHUB_COM_BEARER": gha_expr("secrets.GITHUB_TOKEN"),
                         "PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS": "+['SCIENCE_AUTH_API_GITHUB_COM_BEARER']",
