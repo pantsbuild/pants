@@ -81,10 +81,35 @@ _T = TypeVar("_T")
 class per_platform(Generic[_T]):
     """An object containing differing homogeneous platform-dependent values.
 
-    The values should be evaluated for the execution environment, and not the host environment
-    (I.e. it should be evaluated in a `rule` which requests `Platform`).
+    In BUILD files, pass `per_platform` to a field that accepts platform-specific values.
+    For example, an `http_source` can be selected for the execution platform:
 
-    Expected usage is roughly:
+    ```python
+    file(
+        name="tool",
+        source=per_platform(
+            linux_x86_64=http_source(
+                "https://example.com/tool-linux-x86_64", len=12345, sha256="..."
+            ),
+            linux_arm64=http_source(
+                "https://example.com/tool-linux-arm64", len=12345, sha256="..."
+            ),
+            macos_x86_64=http_source(
+                "https://example.com/tool-macos-x86_64", len=12345, sha256="..."
+            ),
+            macos_arm64=http_source(
+                "https://example.com/tool-macos-arm64", len=12345, sha256="..."
+            ),
+        ),
+    )
+    ```
+
+    Every `http_source` in a `per_platform` must use the same `filename`. A platform without a value
+    raises an error if a rule requests that value for that platform.
+
+    For plugin and rule authors, the values should be evaluated for the execution environment, and not
+    the host environment (i.e. it should be evaluated in a `rule` which requests `Platform`). Expected
+    usage is roughly:
 
     ```python
     class MyFieldType(...):
@@ -164,6 +189,13 @@ class per_platform(Generic[_T]):
 
 @dataclass(frozen=True)
 class http_source:
+    """A source downloaded from a URL and verified by its byte length and SHA-256 digest.
+
+    In BUILD files, use `http_source(url, len=..., sha256=...)` as the value of a `source` field,
+    optionally setting `filename` to control the name in the sandbox. The filename defaults to the
+    last path segment of the URL and cannot contain path separators.
+    """
+
     url: str
     len: int
     sha256: str
