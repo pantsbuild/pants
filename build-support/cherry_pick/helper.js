@@ -1,12 +1,12 @@
 // Copyright 2023 Pants project contributors (see CONTRIBUTORS.md).
 // Licensed under the Apache License, Version 2.0 (see LICENSE).
 class CherryPickHelper {
-  constructor({ octokit, context, core }) {
+  constructor({ octokit, context, core, pull_number }) {
     this.octokit = octokit;
     this.context = context;
     this.core = core;
-    this.pull_number =
-      this.context.issue.number || this.context.payload.inputs.PR_number;
+    // NB: When triggered by a push to `main`, this is unset until `get_prereqs` finds the PR.
+    this.pull_number = pull_number || this.context.payload?.inputs?.PR_number;
   }
 
   get #issue_context() {
@@ -60,7 +60,31 @@ class CherryPickHelper {
     return relevant_milestones;
   }
 
+  async #get_pull_to_cherry_pick(commit_sha) {
+    const { data: pulls } =
+      await this.octokit.rest.repos.listPullRequestsAssociatedWithCommit({
+        ...this.context.repo,
+        commit_sha,
+      });
+    const pull = pulls.find((pull) => pull.merge_commit_sha === commit_sha);
+    if (
+      pull === undefined ||
+      !pull.labels.some((label) => label.name === "needs-cherrypick")
+    ) {
+      return null;
+    }
+    return pull;
+  }
+
   async get_prereqs() {
+    if (!this.pull_number) {
+      const pull = await this.#get_pull_to_cherry_pick(this.context.sha);
+      if (pull === null) {
+        return null;
+      }
+      this.pull_number = pull.number;
+    }
+
     const { data: pull } = await this.octokit.rest.pulls.get({
       ...this.#pull_context,
     });
