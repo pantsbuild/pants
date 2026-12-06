@@ -431,6 +431,8 @@ jobs:
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314
     - continue-on-error: true
@@ -531,6 +533,8 @@ jobs:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314
     - continue-on-error: true
@@ -640,6 +644,8 @@ jobs:
         ARCHFLAGS: -arch arm64
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
         _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314
@@ -729,6 +735,8 @@ jobs:
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
     - continue-on-error: true
@@ -829,6 +837,8 @@ jobs:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
     - continue-on-error: true
@@ -938,6 +948,8 @@ jobs:
         ARCHFLAGS: -arch arm64
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
         _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
