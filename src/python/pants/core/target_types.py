@@ -189,6 +189,13 @@ class per_platform(Generic[_T]):
 
 @dataclass(frozen=True)
 class http_source:
+    """A source downloaded from a URL and verified by its byte length and SHA-256 digest.
+
+    In BUILD files, use `http_source(url, len=..., sha256=...)` as the value of a `source` field,
+    optionally setting `filename` to control the name in the sandbox. The filename defaults to the
+    last path segment of the URL and cannot contain path separators.
+    """
+
     url: str
     len: int
     sha256: str
