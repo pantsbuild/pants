@@ -89,13 +89,13 @@ def test_auto_cherry_pick__workflow_dispatch():
     )
 
 
-def test_auto_cherry_pick__PR_merged(tmp_path):
+def test_auto_cherry_pick__push_to_main(tmp_path):
     event_path = tmp_path / "event.json"
     event_path.write_text(
-        json.dumps({"pull_request": {"merged": True, "labels": [{"name": "needs-cherrypick"}]}})
+        json.dumps({"ref": "refs/heads/main", "repository": {"owner": {"login": "pantsbuild"}}})
     )
 
-    result = run_act("pull_request_target", "--eventpath", str(event_path))
+    result = run_act("push", "--eventpath", str(event_path))
     stdout = result.stdout
     assert "make_pr.sh 12345 2.16.x cherry-pick-12345-to-2.16.x" in stdout
     assert "make_pr.sh 12345 2.17.x cherry-pick-12345-to-2.17.x" in stdout
