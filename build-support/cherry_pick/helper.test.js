@@ -79,7 +79,6 @@ function get_context() {
       owner: OWNER,
       repo: REPO,
     },
-    sha: MERGE_COMMIT,
     payload: {},
     runId: 5148273558,
     workflow: "Auto Cherry-Picker",
@@ -291,9 +290,9 @@ Thanks again for your contributions!
   );
 });
 
-test("get_prereqs finds the PR from the pushed commit", async () => {
+test("find_pull_to_cherry_pick finds the PR from the pushed commit", async () => {
   const helper = new Helper({
-    octokit: get_octokit({ title: "2.16.x" }, [
+    octokit: get_octokit(null, [
       { number: 19000, merge_commit_sha: "deadbeef", labels: [] },
       {
         number: 19214,
@@ -305,19 +304,10 @@ test("get_prereqs finds the PR from the pushed commit", async () => {
     core: get_core(),
   });
 
-  helper.octokit.rest.issues.listMilestones.mockImplementation((obj) => {
-    return { data: [{ title: "2.16.x" }] };
-  });
-
-  expect(await helper.get_prereqs()).toEqual({
-    merge_commit: MERGE_COMMIT,
-    milestones: ["2.16.x"],
-    pr_num: 19214,
-  });
-  expect(helper.core.setFailed).not.toHaveBeenCalled();
+  expect(await helper.find_pull_to_cherry_pick(MERGE_COMMIT)).toBe(19214);
 });
 
-test("get_prereqs skips a pushed commit not needing cherry-pick", async () => {
+test("find_pull_to_cherry_pick skips a commit not needing cherry-pick", async () => {
   for (const associated_pulls of [
     [],
     [{ number: 19214, merge_commit_sha: MERGE_COMMIT, labels: [] }],
@@ -330,14 +320,11 @@ test("get_prereqs skips a pushed commit not needing cherry-pick", async () => {
     ],
   ]) {
     const helper = new Helper({
-      octokit: get_octokit({ title: "2.16.x" }, associated_pulls),
+      octokit: get_octokit(null, associated_pulls),
       context: get_context(),
       core: get_core(),
     });
 
-    expect(await helper.get_prereqs()).toBe(null);
-    expect(helper.octokit.rest.pulls.get).not.toHaveBeenCalled();
-    expect(helper.octokit.rest.issues.addLabels).not.toHaveBeenCalled();
-    expect(helper.core.setFailed).not.toHaveBeenCalled();
+    expect(await helper.find_pull_to_cherry_pick(MERGE_COMMIT)).toBe(null);
   }
 });

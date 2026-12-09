@@ -5,7 +5,7 @@ class CherryPickHelper {
     this.octokit = octokit;
     this.context = context;
     this.core = core;
-    // NB: When triggered by a push to `main`, this is unset until `get_prereqs` finds the PR.
+    // NB: When triggered by a push to `main`, this is found by `find_pull_to_cherry_pick`.
     this.pull_number = pull_number || this.context.payload?.inputs?.PR_number;
   }
 
@@ -60,7 +60,9 @@ class CherryPickHelper {
     return relevant_milestones;
   }
 
-  async #get_pull_to_cherry_pick(commit_sha) {
+  // Returns the number of the merged PR for the given commit, if it needs cherry-picking, else null.
+  // NB: This is run with a read-only token, so must not make any writes.
+  async find_pull_to_cherry_pick(commit_sha) {
     const { data: pulls } =
       await this.octokit.rest.repos.listPullRequestsAssociatedWithCommit({
         ...this.context.repo,
@@ -73,18 +75,10 @@ class CherryPickHelper {
     ) {
       return null;
     }
-    return pull;
+    return pull.number;
   }
 
   async get_prereqs() {
-    if (!this.pull_number) {
-      const pull = await this.#get_pull_to_cherry_pick(this.context.sha);
-      if (pull === null) {
-        return null;
-      }
-      this.pull_number = pull.number;
-    }
-
     const { data: pull } = await this.octokit.rest.pulls.get({
       ...this.#pull_context,
     });
