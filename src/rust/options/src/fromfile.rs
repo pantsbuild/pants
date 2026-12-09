@@ -96,10 +96,12 @@ impl ExpansionRequest {
     }
 }
 
-// Whether `s` is a Windows drive letter (optionally preceded by the `?` optional marker),
-// i.e., whether the colon after it begins an absolute path like `C:\foo`, rather than a trail.
+// Whether `s` is a Windows drive letter (optionally preceded by the `?` optional marker and/or
+// the `\\?\` verbatim prefix), i.e., whether the colon after it begins an absolute path like
+// `C:\foo` or `\\?\C:\foo`, rather than a trail.
 fn is_drive_prefix(s: &str) -> bool {
     let s = s.strip_prefix('?').unwrap_or(s);
+    let s = s.strip_prefix(r"\\?\").unwrap_or(s);
     cfg!(windows) && s.len() == 1 && s.as_bytes()[0].is_ascii_alphabetic()
 }
 

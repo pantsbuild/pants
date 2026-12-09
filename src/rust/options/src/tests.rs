@@ -49,7 +49,7 @@ fn with_setup(
         .unwrap();
     let config_file_arg = vec![format!(
         "--pants-config-files={}",
-        extra_config_path.to_str().unwrap()
+        extra_config_path.to_str().unwrap().replace('\\', "\\\\")
     )];
 
     fn mk_goal(name: &str) -> GoalInfo {
@@ -672,6 +672,9 @@ fn test_config_path_discovery() {
 
     let config_path_buf = buildroot.path().join("pants.other.toml");
     let config_path = format!("{}", config_path_buf.display());
+    // Option values are parsed with Python-style escapes, so escape any backslashes (e.g., in
+    // Windows paths) that would otherwise be decoded as escape sequences.
+    let escaped_config_path = config_path.replace('\\', "\\\\");
     File::create(config_path_buf).unwrap();
 
     // Setting from flag.
@@ -679,8 +682,7 @@ fn test_config_path_discovery() {
         vec!["pants.other.toml"],
         OptionParser::new(
             Args::new(vec![format!(
-                "--pants-config-files=['{}']",
-                config_path.replace('\\', "\\\\")
+                "--pants-config-files=['{escaped_config_path}']"
             )]),
             Env { env: btreemap! {} },
             None,
@@ -700,7 +702,7 @@ fn test_config_path_discovery() {
         OptionParser::new(
             Args::new(vec![
                 "--pants-config-files=[]".to_string(),
-                format!("--pants-config-files={}", config_path)
+                format!("--pants-config-files={escaped_config_path}")
             ]),
             Env { env: btreemap! {} },
             None,
@@ -720,7 +722,7 @@ fn test_config_path_discovery() {
         OptionParser::new(
             Args::new([]),
             Env {
-                env: btreemap! {"PANTS_CONFIG_FILES".to_string() => config_path.to_string()}
+                env: btreemap! {"PANTS_CONFIG_FILES".to_string() => escaped_config_path.clone()}
             },
             None,
             false,

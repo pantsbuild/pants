@@ -46,6 +46,18 @@ fn test_expand_fromfile() {
         Ok(Some("FOO".to_string())),
         expand(format!("@{fromfile_path_str}"))
     );
+    #[cfg(windows)]
+    {
+        // A verbatim path's drive colon must not be mistaken for a trail separator.
+        assert_eq!(
+            Ok(Some("FOO".to_string())),
+            expand(format!(r"@\\?\{fromfile_path_str}"))
+        );
+        assert_eq!(
+            Ok(Some("FOO".to_string())),
+            expand(format!(r"@?\\?\{fromfile_path_str}"))
+        );
+    }
     assert_eq!(Ok(None), expand("@?/does/not/exist".to_string()));
     let err = expand("@/does/not/exist".to_string()).unwrap_err();
     assert_eq!(
