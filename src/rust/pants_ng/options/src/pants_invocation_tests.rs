@@ -1,6 +1,8 @@
 // Copyright 2025 Pants project contributors (see CONTRIBUTORS.md).
 // Licensed under the Apache License, Version 2.0 (see LICENSE).
 
+use std::path::MAIN_SEPARATOR_STR;
+
 use maplit::hashmap;
 use options::Scope;
 
@@ -28,14 +30,22 @@ fn mk_command(name: &str, flags: Vec<Flag>, subcommand: Option<SubCommand>) -> C
     }
 }
 
+// The test cmd lines and expectations write paths with `/`. Convert them to use the platform's
+// separator.
+fn native(s: &str) -> String {
+    s.replace('/', MAIN_SEPARATOR_STR)
+}
+
 fn mk_invocation(args_str: &str) -> Result<PantsInvocation, String> {
     // Note that for readability the cmd lines in the test include the arg[0] binary name,
     // which we skip here.
+    // We convert separators after splitting, as shlex would treat `\` as an escape character.
     let args = Args::new(
         shlex::split(args_str)
             .unwrap()
             .into_iter()
             .skip(1)
+            .map(|arg| native(&arg))
             .collect::<Vec<_>>(),
     );
     PantsInvocation::from_args(args)
@@ -131,7 +141,7 @@ fn test_command_no_subcommand() {
         PantsInvocation {
             global_flags: vec![mk_flag("foo", None),],
             commands: vec![mk_command("cmd", vec![mk_flag("bar", Some("baz"))], None)],
-            specs: vec!["path/to/file".to_string()],
+            specs: vec![native("path/to/file")],
             passthru: None,
         },
     );
@@ -141,7 +151,7 @@ fn test_command_no_subcommand() {
         PantsInvocation {
             global_flags: vec![mk_flag("foo", None),],
             commands: vec![mk_command("cmd", vec![mk_flag("bar", Some("baz"))], None)],
-            specs: vec!["path/to/file1".to_string(), "path/to/file2".to_string()],
+            specs: vec![native("path/to/file1"), native("path/to/file2")],
             passthru: None,
         },
     );
@@ -165,7 +175,7 @@ fn test_command_no_subcommand() {
         PantsInvocation {
             global_flags: vec![mk_flag("foo", None),],
             commands: vec![mk_command("cmd", vec![mk_flag("bar", Some("baz"))], None)],
-            specs: vec!["path/to/file".to_string()],
+            specs: vec![native("path/to/file")],
             passthru: Some(vec![
                 "passthru_arg".to_string(),
                 "--passthru-flag".to_string()
@@ -270,7 +280,7 @@ fn test_command_and_subcommand() {
                 vec![mk_flag("bar", Some("baz")),],
                 Some(mk_subcommand("subcmd", vec![mk_flag("qux", Some("quux"))]))
             )],
-            specs: vec!["path/to/file1".to_string(), "./path2".to_string()],
+            specs: vec![native("path/to/file1"), native("./path2")],
             passthru: None,
         },
     );
@@ -284,7 +294,7 @@ fn test_command_and_subcommand() {
                 vec![mk_flag("bar", Some("baz")),],
                 Some(mk_subcommand("subcmd", vec![mk_flag("qux", Some("quux"))]))
             )],
-            specs: vec!["path/to/file1".to_string(), "./path2".to_string()],
+            specs: vec![native("path/to/file1"), native("./path2")],
             passthru: None,
         },
     );
@@ -298,7 +308,7 @@ fn test_command_and_subcommand() {
                 vec![mk_flag("bar", Some("baz")),],
                 Some(mk_subcommand("subcmd", vec![mk_flag("qux", Some("quux"))]))
             )],
-            specs: vec!["path/to/file1".to_string(), "./path2".to_string()],
+            specs: vec![native("path/to/file1"), native("./path2")],
             passthru: Some(vec![
                 "passthru_arg".to_string(),
                 "--passthru-flag".to_string()
@@ -340,7 +350,7 @@ fn test_multiple_commands_and_subcommands() {
                 vec![mk_flag("cmd3-flag", None)],
                 Some(mk_subcommand("subcmd3", vec![mk_flag("subcmd3-flag", None)]))
             )],
-            specs: vec!["path/to/spec".to_string()],
+            specs: vec![native("path/to/spec")],
             passthru: Some(vec!["passthru".to_string()]),
         },
     );
@@ -360,17 +370,23 @@ fn test_errors() {
 
     assert_error(
         "pants path/to/spec",
-        "Path specs must come after commands, but found `path/to/spec` before any commands",
+        &native(
+            "Path specs must come after commands, but found `path/to/spec` before any commands",
+        ),
     );
 
     assert_error(
         "pants path/to/spec1 path/to/spec2 cmd",
-        "Path specs must come after commands, but found `path/to/spec1 path/to/spec2` before any commands",
+        &native(
+            "Path specs must come after commands, but found `path/to/spec1 path/to/spec2` before any commands",
+        ),
     );
 
     assert_error(
         "pants path/to/spec1 cmd path/to/spec2",
-        "Path specs must come after commands, but found `path/to/spec1` before any commands",
+        &native(
+            "Path specs must come after commands, but found `path/to/spec1` before any commands",
+        ),
     );
 
     assert_error(

@@ -1,7 +1,7 @@
 // Copyright 2024 Pants project contributors (see CONTRIBUTORS.md).
 // Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-use crate::fromfile::test_util::write_fromfile;
+use crate::fromfile::test_util::{NOT_FOUND_ERR, write_fromfile};
 use crate::fromfile::{FromfileExpander, follow_the_trail};
 use crate::parse::ParseError;
 use crate::{BuildRoot, DictEdit, DictEditAction, FromVal, ListEdit, ListEditAction, Val};
@@ -46,11 +46,23 @@ fn test_expand_fromfile() {
         Ok(Some("FOO".to_string())),
         expand(format!("@{fromfile_path_str}"))
     );
+    #[cfg(windows)]
+    {
+        // A verbatim path's drive colon must not be mistaken for a trail separator.
+        assert_eq!(
+            Ok(Some("FOO".to_string())),
+            expand(format!(r"@\\?\{fromfile_path_str}"))
+        );
+        assert_eq!(
+            Ok(Some("FOO".to_string())),
+            expand(format!(r"@?\\?\{fromfile_path_str}"))
+        );
+    }
     assert_eq!(Ok(None), expand("@?/does/not/exist".to_string()));
     let err = expand("@/does/not/exist".to_string()).unwrap_err();
-    assert!(
+    assert_eq!(
+        format!("Problem reading /does/not/exist for XXX: {NOT_FOUND_ERR}"),
         err.render("XXX")
-            .starts_with("Problem reading /does/not/exist for XXX: No such file or directory")
     )
 }
 
@@ -192,7 +204,7 @@ fn test_expand_fromfile_to_list() {
 
     check_err!(
         expand_to_list::<String>("@/does/not/exist".to_string()),
-        "Problem reading /does/not/exist for XXX: No such file or directory (os error 2)",
+        format!("Problem reading /does/not/exist for XXX: {NOT_FOUND_ERR}"),
     );
 
     assert_eq!(
@@ -331,7 +343,7 @@ fn test_expand_fromfile_to_dict() {
 
     check_err!(
         expand_to_dict("@/does/not/exist".to_string()),
-        "Problem reading /does/not/exist for XXX: No such file or directory (os error 2)",
+        format!("Problem reading /does/not/exist for XXX: {NOT_FOUND_ERR}"),
     );
 
     assert_eq!(Ok(None), expand_to_dict("@?/does/not/exist".to_string()));

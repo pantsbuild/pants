@@ -5,7 +5,7 @@ use crate::arg_splitter::ArgSplitter;
 use crate::arg_splitter::Args;
 use crate::flags::FlagsReader;
 use crate::fromfile::FromfileExpander;
-use crate::fromfile::test_util::write_fromfile;
+use crate::fromfile::test_util::{NOT_FOUND_ERR, write_fromfile};
 use crate::{DictEdit, DictEditAction, GoalInfo, Scope, Val, option_id};
 use crate::{ListEdit, ListEditAction, OptionId, OptionsSource};
 use core::fmt::Debug;
@@ -377,8 +377,9 @@ fn test_dict_fromfile() {
 fn test_nonexistent_required_fromfile() {
     let args = mk_args(vec!["--foo=@/does/not/exist"]);
     let err = args.get_string(&option_id!("foo")).unwrap_err();
-    assert!(
-        err.starts_with("Problem reading /does/not/exist for --foo: No such file or directory")
+    assert_eq!(
+        format!("Problem reading /does/not/exist for --foo: {NOT_FOUND_ERR}"),
+        err
     );
 }
 
