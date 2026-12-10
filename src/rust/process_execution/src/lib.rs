@@ -1352,6 +1352,10 @@ pub async fn make_execute_request(
             });
     }
 
+    let is_remote_execution = matches!(
+        req.execution_environment.strategy,
+        ProcessExecutionStrategy::RemoteExecution(_)
+    );
     let mut platform_properties = match &req.execution_environment.strategy {
         ProcessExecutionStrategy::RemoteExecution(properties) => properties.clone(),
         _ => vec![],
@@ -1442,12 +1446,16 @@ pub async fn make_execute_request(
     }
 
     // Platform manipulation on the deprecated `Command.platform` field.
+    //
+    // REAPI v2.2 moved platform properties to `Action.platform`, and says clients SHOULD set them
+    // in both places while servers SHOULD prefer `Action.platform`. We keep populating
+    // `Command.platform` for servers that predate v2.2, and mirror the same properties onto
+    // `Action.platform` below.
     #[expect(
         deprecated,
-        reason = "Intentional use of deprecated Command.platform; \
-                                will migrate to Action.platform once target servers support it"
+        reason = "Intentional use of deprecated Command.platform for servers older than REAPI v2.2"
     )]
-    {
+    let action_platform = {
         // Extract `Platform` proto from the `Command` to avoid a partial move of `Command`.
         let mut command_platform = command.platform.take().unwrap_or_default();
 
@@ -1478,8 +1486,9 @@ pub async fn make_execute_request(
             });
 
         // Store the separate copy back into the Command proto.
-        command.platform = Some(command_platform);
-    }
+        command.platform = Some(command_platform.clone());
+        command_platform
+    };
 
     // Sort the environment variables. REv2 spec requires sorting by name for same reasons that
     // platform properties are sorted, i.e. consistent hashing.
@@ -1506,6 +1515,15 @@ pub async fn make_execute_request(
         input_root_digest: Some(input_root_digest.as_digest().into()),
         ..remexec::Action::default()
     };
+
+    // Set `Action.platform` (REAPI v2.2+) for remote execution, so that servers which select
+    // workers by the Action's platform (e.g. Buildbarn with `platformKeyExtractor: { action: {} }`)
+    // see the requested properties rather than an empty platform. This is limited to remote
+    // execution so that the Action digest, and therefore the remote cache key, of locally executed
+    // processes (e.g. JVM processes, which carry a `JDK_SYMLINK` property) does not change.
+    if is_remote_execution && !action_platform.properties.is_empty() {
+        action.platform = Some(action_platform);
+    }
 
     if let Some(timeout) = req.timeout {
         action.timeout = Some(prost_types::Duration::try_from(timeout).unwrap());
