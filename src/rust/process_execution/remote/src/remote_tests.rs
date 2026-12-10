@@ -529,8 +529,7 @@ async fn make_execute_request_with_jdk() {
                 .into(),
         ),
         input_root_digest: Some((&input_directory.digest()).into()),
-        // `Action.platform` is only set for remote execution, so that the cache key of local
-        // processes is unchanged.
+        // Local processes do not set `Action.platform`.
         platform: None,
         ..Default::default()
     };

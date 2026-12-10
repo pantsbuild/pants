@@ -1445,15 +1445,11 @@ pub async fn make_execute_request(
         platform_properties.push(("JDK_SYMLINK".to_owned(), ".jdk".to_owned()));
     }
 
-    // Platform manipulation on the deprecated `Command.platform` field.
-    //
-    // REAPI v2.2 moved platform properties to `Action.platform`, and says clients SHOULD set them
-    // in both places while servers SHOULD prefer `Action.platform`. We keep populating
-    // `Command.platform` for servers that predate v2.2, and mirror the same properties onto
-    // `Action.platform` below.
+    // REAPI v2.2+ says clients SHOULD set platform properties on both `Action` and the deprecated
+    // `Command`. Build them once here and set `Action.platform` after the `Action` is created.
     #[expect(
         deprecated,
-        reason = "Intentional use of deprecated Command.platform for servers older than REAPI v2.2"
+        reason = "Command.platform is still set for servers older than REAPI v2.2"
     )]
     let action_platform = {
         // Extract `Platform` proto from the `Command` to avoid a partial move of `Command`.
@@ -1516,11 +1512,8 @@ pub async fn make_execute_request(
         ..remexec::Action::default()
     };
 
-    // Set `Action.platform` (REAPI v2.2+) for remote execution, so that servers which select
-    // workers by the Action's platform (e.g. Buildbarn with `platformKeyExtractor: { action: {} }`)
-    // see the requested properties rather than an empty platform. This is limited to remote
-    // execution so that the Action digest, and therefore the remote cache key, of locally executed
-    // processes (e.g. JVM processes, which carry a `JDK_SYMLINK` property) does not change.
+    // Only for remote execution: `Action.platform` is part of the Action digest, which is also the
+    // remote cache key for local processes.
     if is_remote_execution && !action_platform.properties.is_empty() {
         action.platform = Some(action_platform);
     }
