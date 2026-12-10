@@ -1,10 +1,10 @@
 name: Auto Cherry-Picker
 
 on:
-  # NB: This is safe since we already have merged the PR.
-  # See https://securitylab.github.com/research/github-actions-preventing-pwn-requests/
-  pull_request_target:
-    types: [closed]
+  # NB: We trigger on the merge commit landing on `main` (rather than on the PR being closed) so
+  # that we only ever run trusted code, yet still have access to secrets for PRs from forks.
+  # The PR, and whether it has the `needs-cherrypick` label, is looked up from the pushed commit.
+  push:
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -16,8 +16,11 @@ on:
 jobs:
   prerequisites:
     name: Gather Prerequisites
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'needs-cherrypick') )
+    if: github.repository_owner == 'pantsbuild'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       pr_num: ${{ steps.get-prereqs.outputs.pr_num }}
       merge_commit: ${{ steps.get-prereqs.outputs.merge_commit }}
@@ -29,14 +32,31 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v6.0.2
       - run: npm install ./build-support/cherry_pick
+      # NB: This uses the read-only GITHUB_TOKEN, so that the PAT is only used if there is
+      # something to cherry-pick.
+      - id: find-pr
+        name: Find PR to cherry-pick
+        if: github.event_name == 'push'
+        uses: actions/github-script@v8.0.0
+        with:
+          # NB: Under `act` (as in our smoke test), `github.token` is only set if `gh` is logged in.
+          github-token: ${{ env.ACT && 'unused-under-act' || github.token }}
+          script: |
+            const Helper = require('./build-support/cherry_pick/helper.js');
+            const helper = new Helper({octokit: github, context, core});
+            const pr_num = await helper.find_pull_to_cherry_pick(context.sha);
+            if (pr_num !== null) {
+              core.setOutput("pr_num", pr_num);
+            }
       - id: get-prereqs
         name: Get Cherry-Pick prerequisites
+        if: github.event_name == 'workflow_dispatch' || steps.find-pr.outputs.pr_num != ''
         uses: actions/github-script@v8.0.0
         with:
           github-token: ${{ secrets.WORKER_PANTS_CHERRY_PICK_PAT }}
           script: |
             const Helper = require('./build-support/cherry_pick/helper.js');
-            const helper = new Helper({octokit: github, context, core});
+            const helper = new Helper({octokit: github, context, core, pull_number: "${{ steps.find-pr.outputs.pr_num }}"});
             const prereqs = await helper.get_prereqs();
 
             if (prereqs !== null) {
@@ -53,11 +73,13 @@ jobs:
   cherry_picker:
     name: Cherry-Pick
     needs: prerequisites
+    # NB: Skip if the pushed commit isn't from a PR that needs cherry-picking.
+    if: needs.prerequisites.outputs.pr_num != ''
     runs-on: ubuntu-latest
     continue-on-error: true # Don't cancel other jobs if this one fails
     strategy:
       matrix:
-        include: ${{ fromJSON(needs.prerequisites.outputs.matrix) }}
+        include: ${{ fromJSON(needs.prerequisites.outputs.matrix || '[]') }}
     steps:
       - name: Check out code
         uses: actions/checkout@v6.0.2
@@ -110,7 +132,7 @@ jobs:
     needs: [cherry_picker, prerequisites]
     runs-on: ubuntu-latest
     # NB: We don't want to run if the prerequisites job failed or was skipped
-    if: needs.prerequisites.result == 'success' && (success() || failure())
+    if: needs.prerequisites.result == 'success' && needs.prerequisites.outputs.pr_num != '' && (success() || failure())
     steps:
       - name: Check out code
         uses: actions/checkout@v6.0.2
@@ -121,5 +143,5 @@ jobs:
           github-token: ${{ secrets.WORKER_PANTS_CHERRY_PICK_PAT }}
           script: |
             const Helper = require('./build-support/cherry_pick/helper.js');
-            const helper = new Helper({octokit: github, context, core});
+            const helper = new Helper({octokit: github, context, core, pull_number: "${{ needs.prerequisites.outputs.pr_num }}"});
             await helper.cherry_pick_finished("${{ needs.prerequisites.outputs.merge_commit }}", ${{ needs.prerequisites.outputs.matrix }});
