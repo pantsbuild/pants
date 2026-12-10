@@ -66,8 +66,6 @@ def run_act(*extra_args) -> subprocess.CompletedProcess[str]:
             "GITHUB_REPOSITORY=pantsbuild/pants",
             "--secret",
             "WORKER_PANTS_CHERRY_PICK_PAT=SUPER-SECRET",
-            "--secret",
-            "GITHUB_TOKEN=NOT-SO-SECRET",
             *extra_args,
         ],
         text=True,
