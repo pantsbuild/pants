@@ -490,3 +490,19 @@ def test_files_without_import_inference_are_not_parsed(rule_runner: PythonRuleRu
     )
     _assert_equivalent(rule_runner, ["pkg/a.py"])
 
+
+def test_file_outside_source_roots_reports_the_same_error(rule_runner: PythonRuleRunner) -> None:
+    rule_runner.write_files(
+        {
+            "src/__init__.py": "TOP = 1\n",
+            "src/BUILD": "python_sources()",
+            "src/python/pkg/a.py": "X = 1\n",
+            "src/python/pkg/BUILD": "python_sources()",
+        }
+    )
+    args = ("--source-root-patterns=['/src/python']",)
+    for batched in (False, True):
+        with pytest.raises(ExecutionError, match="No source root found for `src/__init__.py`"):
+            _dependents(
+                rule_runner, "src/python/pkg/a.py", batched=batched, transitive=False, extra_global_args=args
+            )
