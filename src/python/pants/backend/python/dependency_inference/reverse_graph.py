@@ -28,9 +28,9 @@ resolves and `[python-infer].ambiguity_resolution`), so the union equals the per
 batched target whose inference would do more than add owned edges -- an unowned import (which may
 raise under `[python-infer].unowned_dependency_behavior`, or must become an edge on the deleted-file
 pseudo-target), an import that stays ambiguous (which warns) -- is moved to the per-target
-partition, and with `[python-infer].assets` on the whole graph falls back to per-target. The one
-behavior it does not replicate is `validate_dependencies` (for example interpreter-constraint
-checks) on batched targets: those errors surface in the goals that build the targets, not here.
+partition, and with `[python-infer].assets` on the whole graph falls back to per-target. Each
+batched target's dependencies still go through the `ValidateDependenciesRequest` implementations
+(interpreter-constraint compatibility, visibility rules), as `resolve_dependencies` would do.
 """
 
 from __future__ import annotations
@@ -62,6 +62,8 @@ from pants.backend.python.dependency_inference.parse_python_dependencies import 
 from pants.backend.python.dependency_inference.rules import (
     InferInitDependencies,
     InferPythonImportDependencies,
+    InitDependenciesInferenceFieldSet,
+    PythonImportDependenciesInferenceFieldSet,
     _remove_ignored_imports,
 )
 from pants.backend.python.dependency_inference.subsystem import (
@@ -72,9 +74,10 @@ from pants.backend.python.dependency_inference.subsystem import (
 from pants.backend.python.subsystems.setup import PythonSetup
 from pants.backend.python.target_types import PythonResolveField, PythonSourceField
 from pants.core.util_rules.source_files import SourceFiles
-from pants.engine.addresses import Address
+from pants.engine.addresses import Address, Addresses
+from pants.engine.environment import ChosenLocalEnvironmentName, EnvironmentName
 from pants.engine.fs import PathGlobs
-from pants.engine.internals.graph import resolve_dependencies
+from pants.engine.internals.graph import resolve_dependencies, validate_dependencies
 from pants.engine.intrinsics import digest_to_snapshot, get_digest_contents, path_globs_to_digest
 from pants.engine.rules import collect_rules, concurrently, implicitly, rule
 from pants.engine.target import (
@@ -86,6 +89,7 @@ from pants.engine.target import (
     SpecialCasedDependencies,
     Target,
     TargetTypesToGenerateTargetsRequests,
+    ValidateDependenciesRequest,
 )
 from pants.engine.unions import UnionMembership, UnionRule
 from pants.source.source_root import SourceRootsRequest, get_source_roots
@@ -110,6 +114,7 @@ async def python_reverse_dependency_graph(
     python_infer: PythonInferSubsystem,
     python_setup: PythonSetup,
     target_types_to_generate_requests: TargetTypesToGenerateTargetsRequests,
+    local_environment_name: ChosenLocalEnvironmentName,
 ) -> MaybeReverseDependencyGraph:
     if python_infer.assets:
         return MaybeReverseDependencyGraph(None)
@@ -166,16 +171,29 @@ async def python_reverse_dependency_graph(
     # contributes edges at its own resolve.
     batched_units: list[tuple[Address, str | None, str]] = []
     batched_tgts: dict[Address, Target] = {}
+    # A batchable target may still lack the fields one of the two reproduced inferences requires,
+    # and `find_ancestor_files` only looks for the ancestors of `.py` and `.pyi` files.
+    infers_imports: set[Address] = set()
+    infers_inits: set[Address] = set()
     per_target_tgts = []
     for tgt in all_targets:
         if is_batchable(tgt) and (fp := tgt.get(PythonSourceField).file_path):
             batched_units.append((tgt.address, resolve_of(tgt), fp))
             batched_tgts[tgt.address] = tgt
+            if PythonImportDependenciesInferenceFieldSet.is_applicable(tgt):
+                infers_imports.add(tgt.address)
+            if InitDependenciesInferenceFieldSet.is_applicable(tgt) and fp.endswith(
+                (".py", ".pyi")
+            ):
+                infers_inits.add(tgt.address)
         elif not contributes_no_edges(tgt):
             # Targets that contribute no edges (no deps, no inference, not a generator) are dropped.
             per_target_tgts.append(tgt)
 
     address_to_dependents: defaultdict[Address, set[Address]] = defaultdict(set)
+    # Each batched unit's dependencies, which must also pass `validate_dependencies` as they would
+    # in `resolve_dependencies`.
+    batched_dependencies: defaultdict[Address, set[Address]] = defaultdict(set)
 
     async def add_per_target_edges(tgts: list[Target]) -> None:
         results = await concurrently(
@@ -219,11 +237,12 @@ async def python_reverse_dependency_graph(
             if fp:
                 py_source_info[fp].append((tgt.address, resolve_of(tgt)))
 
-    if python_infer.imports:
+    import_units = [unit for unit in batched_units if unit[0] in infers_imports]
+    if python_infer.imports and import_units:
         # Group unique source files by source root: parsing strips source roots, and two files in
         # *different* roots can strip to the same path (e.g. top-level `__init__.py`), which would
         # collide when parsed together. Parsing per source root keeps stripped paths unique.
-        batched_paths = sorted({fp for (_, _, fp) in batched_units})
+        batched_paths = sorted({fp for (_, _, fp) in import_units})
         source_roots = await get_source_roots(SourceRootsRequest.for_files(batched_paths))
         path_to_root = {p: str(source_roots.path_to_root[PurePath(p)].path) for p in batched_paths}
         root_to_paths: defaultdict[str, list[str]] = defaultdict(list)
@@ -259,17 +278,17 @@ async def python_reverse_dependency_graph(
         # a nested source root sits between them.
         address_locality: dict[Address, str] = {}
         if python_infer.ambiguity_resolution == AmbiguityResolution.by_source_root:
-            spec_dirs = {PurePath(addr.spec_path) for (addr, _, _) in batched_units}
+            spec_dirs = {PurePath(addr.spec_path) for (addr, _, _) in import_units}
             dir_roots = await get_source_roots(SourceRootsRequest((), spec_dirs))
             address_locality = {
                 addr: str(dir_roots.path_to_root[PurePath(addr.spec_path)].path)
-                for (addr, _, _) in batched_units
+                for (addr, _, _) in import_units
             }
 
         # (importer_address, resolve, locality, imports) for every batched unit with imports.
         file_imports: list[tuple[Address, str | None, str, ParsedPythonImports]] = [
             (addr, resolve, address_locality.get(addr, ""), path_to_imports[fp])
-            for (addr, resolve, fp) in batched_units
+            for (addr, resolve, fp) in import_units
             if fp in path_to_imports
         ]
 
@@ -314,12 +333,11 @@ async def python_reverse_dependency_graph(
 
         # Mirrors `_get_imports_info`: an import with no unambiguous owner is either ignorable
         # (stdlib, weak, or listed in `ignored_unowned_imports`) or sends its importer per-target.
-        import_edges: list[tuple[Address, Address]] = []
         for importer, resolve, locality, imports in file_imports:
             for module, info in imports.items():
                 owners = mrl_owners.get((module, resolve, locality)) or mr_owners[(module, resolve)]
                 if owners.unambiguous:
-                    import_edges.extend((owner, importer) for owner in owners.unambiguous)
+                    batched_dependencies[importer].update(owners.unambiguous)
                 elif owners.ambiguous:
                     fallback.add(importer)
                 elif module.split(".")[0] in DEFAULT_UNOWNED_DEPENDENCIES or info.weak:
@@ -328,9 +346,6 @@ async def python_reverse_dependency_graph(
                     frozenset((module,)), python_infer.ignored_unowned_imports
                 ):
                     fallback.add(importer)
-        for owner, importer in import_edges:
-            if importer not in fallback:
-                address_to_dependents[owner].add(importer)
 
     # `__init__.py` inference for the batched units, per resolve.
     if python_infer.init_files is not InitFilesInference.never:
@@ -345,7 +360,7 @@ async def python_reverse_dependency_graph(
         else:
             init_paths = set(init_candidates)
         for importer, importer_resolve, fp in batched_units:
-            if importer in fallback:
+            if importer in fallback or importer not in infers_inits:
                 continue
             package = ""
             chain = [""]
@@ -360,7 +375,28 @@ async def python_reverse_dependency_graph(
                     # `infer_python_init_dependencies` only adds init owners in the same resolve.
                     for owner_addr, owner_resolve in py_source_info.get(init_path, ()):
                         if owner_resolve == importer_resolve and owner_addr != importer:
-                            address_to_dependents[owner_addr].add(importer)
+                            batched_dependencies[importer].add(owner_addr)
+
+    validated_tgts = [tgt for addr, tgt in batched_tgts.items() if addr not in fallback]
+    await concurrently(
+        validate_dependencies(
+            **implicitly(
+                {
+                    vd_request_type(
+                        vd_request_type.field_set_type.create(tgt),  # type: ignore[misc]
+                        Addresses(sorted(batched_dependencies.get(tgt.address, ()))),
+                    ): ValidateDependenciesRequest,
+                    local_environment_name.val: EnvironmentName,
+                }
+            )
+        )
+        for tgt in validated_tgts
+        for vd_request_type in union_membership.get(ValidateDependenciesRequest)
+        if vd_request_type.field_set_type.is_applicable(tgt)  # type: ignore[misc]
+    )
+    for tgt in validated_tgts:
+        for dependency in batched_dependencies.get(tgt.address, ()):
+            address_to_dependents[dependency].add(tgt.address)
 
     await add_per_target_edges(
         [*per_target_tgts, *(batched_tgts[addr] for addr in sorted(fallback))]

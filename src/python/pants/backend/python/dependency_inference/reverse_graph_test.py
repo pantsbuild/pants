@@ -9,10 +9,17 @@ from pants.backend.project_info.dependents import rules as dependents_rules
 from pants.backend.python import target_types_rules
 from pants.backend.python.dependency_inference import reverse_graph
 from pants.backend.python.dependency_inference import rules as dependency_inference_rules
-from pants.backend.python.target_types import PythonSourcesGeneratorTarget
+from pants.backend.python.target_types import (
+    PythonResolveField,
+    PythonSourceField,
+    PythonSourcesGeneratorTarget,
+    PythonSourceTarget,
+)
+from pants.backend.visibility.rules import rules as visibility_rules
 from pants.core.target_types import rules as core_target_types_rules
 from pants.engine.internals.parametrize import Parametrize
 from pants.engine.internals.scheduler import ExecutionError
+from pants.engine.target import COMMON_TARGET_FIELDS, Dependencies, Target
 from pants.testutil.python_rule_runner import PythonRuleRunner
 
 # Edges exercised below: import inference, `__init__.py` inference, explicit `dependencies=[...]`,
@@ -28,20 +35,41 @@ _FILES = {
 }
 
 
-@pytest.fixture
-def rule_runner() -> PythonRuleRunner:
-    runner = PythonRuleRunner(
+class _ScriptDependencies(Dependencies):
+    pass
+
+
+class _ScriptWithoutConstraints(Target):
+    """Has a Python source and resolve, but none of the fields import inference requires."""
+
+    alias = "script_without_constraints"
+    core_fields = (
+        *COMMON_TARGET_FIELDS,
+        _ScriptDependencies,
+        PythonSourceField,
+        PythonResolveField,
+    )
+    help = "test"
+
+
+def _make_rule_runner(*, extra_rules: tuple = ()) -> PythonRuleRunner:
+    return PythonRuleRunner(
         rules=[
             *dependents_rules(),
             *reverse_graph.rules(),
             *dependency_inference_rules.rules(),
             *target_types_rules.rules(),
             *core_target_types_rules(),
+            *extra_rules,
         ],
-        target_types=[PythonSourcesGeneratorTarget],
+        target_types=[PythonSourcesGeneratorTarget, PythonSourceTarget, _ScriptWithoutConstraints],
         objects={"parametrize": Parametrize},
     )
-    return runner
+
+
+@pytest.fixture
+def rule_runner() -> PythonRuleRunner:
+    return _make_rule_runner()
 
 
 def _dependents(
@@ -235,3 +263,61 @@ def test_ambiguous_import_matches_per_target(rule_runner: PythonRuleRunner) -> N
             rule_runner, target, batched=True, transitive=False, extra_global_args=args
         )
         assert per_target == batched
+
+
+def test_no_init_edges_for_files_without_python_extension(rule_runner: PythonRuleRunner) -> None:
+    """Per-target `__init__.py` inference only looks for ancestors of `.py` and `.pyi` files."""
+    rule_runner.write_files(
+        {
+            "tools/__init__.py": "T = 1\n",
+            "tools/tool": "import os\n",
+            "tools/BUILD": 'python_sources()\npython_source(name="tool", source="tool")',
+        }
+    )
+    _assert_equivalent(rule_runner, ["tools/__init__.py"])
+
+
+def test_no_import_edges_without_import_inference_fields(rule_runner: PythonRuleRunner) -> None:
+    """A target lacking the import-inference field set gets no import edges, batched or not."""
+    rule_runner.write_files(
+        {
+            "pkg/__init__.py": "",
+            "pkg/a.py": "X = 1\n",
+            "pkg/BUILD": "python_sources()",
+            "scripts/s.py": "from pkg.a import X\n",
+            "scripts/BUILD": 'script_without_constraints(name="s", source="s.py")',
+        }
+    )
+    _assert_equivalent(rule_runner, ["pkg/a.py"])
+
+
+def test_interpreter_constraint_mismatch_raises_like_per_target(
+    rule_runner: PythonRuleRunner,
+) -> None:
+    rule_runner.write_files(
+        {
+            "lib/a.py": "X = 1\n",
+            "lib/BUILD": "python_sources(interpreter_constraints=['==3.12.*'])",
+            "app/main.py": "from lib.a import X\n",
+            "app/BUILD": "python_sources(interpreter_constraints=['==3.11.*'])",
+        }
+    )
+    for batched in (False, True):
+        with pytest.raises(ExecutionError, match="not a subset"):
+            _dependents(rule_runner, "lib/a.py", batched=batched, transitive=False)
+
+
+def test_visibility_violation_raises_like_per_target() -> None:
+    rule_runner = _make_rule_runner(extra_rules=tuple(visibility_rules()))
+    rule_runner.write_files(
+        {
+            "lib/a.py": "X = 1\n",
+            "lib/BUILD": "python_sources()",
+            "app/main.py": "from lib.a import X\n",
+            "app/BUILD": '__dependencies_rules__(("*", "!//lib/**", "*"))\npython_sources()',
+        }
+    )
+    for batched in (False, True):
+        with pytest.raises(ExecutionError, match="DependencyRuleActionDeniedError"):
+            _dependents(rule_runner, "lib/a.py", batched=batched, transitive=False)
+
