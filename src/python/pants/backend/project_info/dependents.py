@@ -85,7 +85,9 @@ class DependentsInferenceSubsystem(Subsystem):
             "per-target, so `[python-infer].unowned_dependency_behavior`, ambiguity warnings and "
             "dependents of deleted files behave as before, and dependency validation "
             "(interpreter-constraint compatibility, visibility rules) still runs for every "
-            "target. Off by default while it gains coverage."
+            "target. It is slower than the per-target algorithm when most Python files have an "
+            "unowned or ambiguous import, because those files are parsed in the batch and then "
+            "resolved per-target as well. Off by default while it gains coverage."
         ),
         advanced=True,
     )

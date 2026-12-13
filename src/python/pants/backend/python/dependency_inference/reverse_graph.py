@@ -94,7 +94,11 @@ from pants.engine.target import (
     ValidateDependenciesRequest,
 )
 from pants.engine.unions import UnionMembership, UnionRule
-from pants.source.source_root import SourceRootsRequest, get_source_roots
+from pants.source.source_root import (
+    SourceRootsRequest,
+    get_optional_source_roots,
+    get_source_roots,
+)
 from pants.util.frozendict import FrozenDict
 from pants.util.ordered_set import FrozenOrderedSet
 
@@ -105,6 +109,9 @@ _REPRODUCED_INFERENCE = frozenset({InferPythonImportDependencies, InferInitDepen
 
 
 logger = logging.getLogger(__name__)
+
+# Large enough to amortize a parse call, small enough to spread a big source root across cores.
+_PARSE_CHUNK_SIZE = 1000
 
 # Inverts `glob.escape`, which target generation applies to each generated source path (#15381).
 _GLOB_ESCAPED_CHAR = re.compile(r"\[([*?\[])\]")
@@ -278,24 +285,44 @@ async def python_reverse_dependency_graph(
             if fp:
                 py_source_info[fp].append((tgt.address, resolve_of(tgt)))
 
-    # A source field can name a file that does not exist. Per-target resolution then raises when it
-    # hydrates the sources, and `find_ancestor_files` only returns `__init__.py` files that exist.
+    # Group unique source files by source root: parsing strips source roots, and two files in
+    # *different* roots can strip to the same path (e.g. top-level `__init__.py`), which would
+    # collide when parsed together. Each root's files are then split into chunks that are
+    # snapshotted and parsed concurrently, since one parse call runs on one thread.
+    unit_paths = sorted({fp for (_, _, fp) in batched_units})
+    source_roots = await get_optional_source_roots(SourceRootsRequest.for_files(unit_paths))
+    root_to_paths: defaultdict[str, list[str]] = defaultdict(list)
+    rootless_paths: set[str] = set()
+    for path in unit_paths:
+        optional_root = source_roots.path_to_optional_root[PurePath(path)].source_root
+        if optional_root is None:
+            rootless_paths.add(path)
+        else:
+            root_to_paths[str(optional_root.path)].append(path)
+    # The per-target rule decides what a file outside every source root means.
+    fallback.update(addr for (addr, _, fp) in batched_units if fp in rootless_paths)
+    chunks = [
+        (root, paths[i : i + _PARSE_CHUNK_SIZE])
+        for root, paths in root_to_paths.items()
+        for i in range(0, len(paths), _PARSE_CHUNK_SIZE)
+    ]
     init_candidates = [
         p for p in py_source_info if os.path.basename(p) in ("__init__.py", "__init__.pyi")
     ]
-    existing_snapshot = await digest_to_snapshot(
-        await path_globs_to_digest(
-            PathGlobs(
-                sorted(
-                    {
-                        source_glob[p]
-                        for p in (*(fp for (_, _, fp) in batched_units), *init_candidates)
-                    }
-                )
-            )
-        )
+    unit_path_set = set(unit_paths)
+    unchunked_paths = sorted(
+        rootless_paths.union(p for p in init_candidates if p not in unit_path_set)
     )
-    existing_files = set(existing_snapshot.files)
+    digests = await concurrently(
+        path_globs_to_digest(PathGlobs(tuple(source_glob[p] for p in paths)))
+        for paths in (*(paths for (_, paths) in chunks), unchunked_paths)
+    )
+    snapshots = await concurrently(digest_to_snapshot(d) for d in digests)
+    chunk_snapshots = snapshots[: len(chunks)]
+
+    # A source field can name a file that does not exist. Per-target resolution then raises when it
+    # hydrates the sources, and `find_ancestor_files` only returns `__init__.py` files that exist.
+    existing_files = {f for snapshot in snapshots for f in snapshot.files}
     fallback.update(addr for (addr, _, fp) in batched_units if fp not in existing_files)
     init_candidates = [p for p in init_candidates if p in existing_files]
 
@@ -303,36 +330,19 @@ async def python_reverse_dependency_graph(
         unit for unit in batched_units if unit[0] in infers_imports and unit[0] not in fallback
     ]
     if python_infer.imports and import_units:
-        # Group unique source files by source root: parsing strips source roots, and two files in
-        # *different* roots can strip to the same path (e.g. top-level `__init__.py`), which would
-        # collide when parsed together. Parsing per source root keeps stripped paths unique.
-        batched_paths = sorted({fp for (_, _, fp) in import_units})
-        source_roots = await get_source_roots(SourceRootsRequest.for_files(batched_paths))
-        path_to_root = {p: str(source_roots.path_to_root[PurePath(p)].path) for p in batched_paths}
-        root_to_paths: defaultdict[str, list[str]] = defaultdict(list)
-        for path in batched_paths:
-            root_to_paths[path_to_root[path]].append(path)
-
-        roots = list(root_to_paths)
-        digests = await concurrently(
-            path_globs_to_digest(PathGlobs(tuple(source_glob[p] for p in root_to_paths[root])))
-            for root in roots
-        )
-        snapshots = await concurrently(digest_to_snapshot(d) for d in digests)
         parses = await concurrently(
             parse_python_dependencies(
-                ParsePythonDependenciesRequest(SourceFiles(s, ())), **implicitly()
+                ParsePythonDependenciesRequest(SourceFiles(snapshot, ())), **implicitly()
             )
-            for s in snapshots
+            for snapshot in chunk_snapshots
         )
 
         # file_path -> parsed imports (the same for every parametrization of the file).
         path_to_imports: dict[str, ParsedPythonImports] = {}
         parsed_paths: set[str] = set()
-        for root, parsed in zip(roots, parses):
+        for (root, paths), parsed in zip(chunks, parses):
             stripped_to_path = {
-                (path if root == "." else path[len(root) + 1 :]): path
-                for path in root_to_paths[root]
+                (path if root == "." else path[len(root) + 1 :]): path for path in paths
             }
             for stripped, file_deps in parsed.path_to_deps.items():
                 full_path = stripped_to_path.get(stripped)

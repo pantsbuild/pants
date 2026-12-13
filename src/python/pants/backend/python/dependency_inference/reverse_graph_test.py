@@ -410,3 +410,21 @@ def test_source_file_missing_matches_per_target(
         per_target = _outcome(rule_runner, target, batched=False, args=args)
         batched = _outcome(rule_runner, target, batched=True, args=args)
         assert per_target == batched, f"{target}: per-target {per_target}, batched {batched}"
+
+
+def test_init_file_outside_source_roots(rule_runner: PythonRuleRunner) -> None:
+    """`find_ancestor_files` also returns `__init__.py` files above a source root."""
+    rule_runner.write_files(
+        {
+            "src/__init__.py": "TOP = 1\n",
+            "src/BUILD": "python_sources()",
+            "src/python/pkg/__init__.py": "",
+            "src/python/pkg/a.py": "X = 1\n",
+            "src/python/pkg/BUILD": "python_sources()",
+        }
+    )
+    args = ("--source-root-patterns=['/src/python']", "--python-infer-init-files=always")
+    for target in ("src/__init__.py", "src/python/pkg/__init__.py"):
+        per_target = _outcome(rule_runner, target, batched=False, args=args)
+        batched = _outcome(rule_runner, target, batched=True, args=args)
+        assert per_target == batched, f"{target}: per-target {per_target}, batched {batched}"
