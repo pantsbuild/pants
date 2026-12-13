@@ -36,6 +36,7 @@ batched target's dependencies still go through the `ValidateDependenciesRequest`
 from __future__ import annotations
 
 import os
+import re
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import PurePath
@@ -102,6 +103,10 @@ from pants.util.ordered_set import FrozenOrderedSet
 _REPRODUCED_INFERENCE = frozenset({InferPythonImportDependencies, InferInitDependencies})
 
 
+# Inverts `glob.escape`, which target generation applies to each generated source path (#15381).
+_GLOB_ESCAPED_CHAR = re.compile(r"\[([*?\[])\]")
+
+
 class PythonReverseDependencyGraphImpl(ReverseDependencyGraphImpl):
     pass
 
@@ -159,6 +164,17 @@ async def python_reverse_dependency_graph(
             return False
         return True
 
+    # The file a target's source field names, and the glob that matches exactly that file.
+    source_glob: dict[str, str] = {}
+
+    def source_path(tgt) -> str | None:
+        glob = tgt.get(PythonSourceField).file_path
+        if not glob:
+            return None
+        path = _GLOB_ESCAPED_CHAR.sub(r"\1", glob)
+        source_glob[path] = glob
+        return path
+
     def resolve_of(tgt) -> str | None:
         return (
             tgt[PythonResolveField].normalized_value(python_setup)
@@ -177,7 +193,7 @@ async def python_reverse_dependency_graph(
     infers_inits: set[Address] = set()
     per_target_tgts = []
     for tgt in all_targets:
-        if is_batchable(tgt) and (fp := tgt.get(PythonSourceField).file_path):
+        if is_batchable(tgt) and (fp := source_path(tgt)):
             batched_units.append((tgt.address, resolve_of(tgt), fp))
             batched_tgts[tgt.address] = tgt
             if PythonImportDependenciesInferenceFieldSet.is_applicable(tgt):
@@ -233,7 +249,7 @@ async def python_reverse_dependency_graph(
     py_source_info: defaultdict[str, list[tuple[Address, str | None]]] = defaultdict(list)
     for tgt in all_targets:
         if tgt.has_field(PythonSourceField):
-            fp = tgt.get(PythonSourceField).file_path
+            fp = source_path(tgt)
             if fp:
                 py_source_info[fp].append((tgt.address, resolve_of(tgt)))
 
@@ -251,7 +267,8 @@ async def python_reverse_dependency_graph(
 
         roots = list(root_to_paths)
         digests = await concurrently(
-            path_globs_to_digest(PathGlobs(tuple(root_to_paths[root]))) for root in roots
+            path_globs_to_digest(PathGlobs(tuple(source_glob[p] for p in root_to_paths[root])))
+            for root in roots
         )
         snapshots = await concurrently(digest_to_snapshot(d) for d in digests)
         parses = await concurrently(
@@ -263,6 +280,7 @@ async def python_reverse_dependency_graph(
 
         # file_path -> parsed imports (the same for every parametrization of the file).
         path_to_imports: dict[str, ParsedPythonImports] = {}
+        parsed_paths: set[str] = set()
         for root, parsed in zip(roots, parses):
             stripped_to_path = {
                 (path if root == "." else path[len(root) + 1 :]): path
@@ -270,8 +288,13 @@ async def python_reverse_dependency_graph(
             }
             for stripped, file_deps in parsed.path_to_deps.items():
                 full_path = stripped_to_path.get(stripped)
-                if full_path is not None and file_deps.imports:
+                if full_path is None:
+                    continue
+                parsed_paths.add(full_path)
+                if file_deps.imports:
                     path_to_imports[full_path] = file_deps.imports
+        # A unit whose file is missing from the parse would otherwise silently get no import edges.
+        fallback.update(addr for (addr, _, fp) in import_units if fp not in parsed_paths)
 
         # `resolve_parsed_dependencies` takes locality from the source root of the target's
         # address (its BUILD file's directory), which differs from the file's own source root when
@@ -354,7 +377,7 @@ async def python_reverse_dependency_graph(
         ]
         if python_infer.init_files is InitFilesInference.content_only and init_candidates:
             contents = await get_digest_contents(
-                **implicitly({PathGlobs(init_candidates): PathGlobs})
+                **implicitly({PathGlobs(source_glob[p] for p in init_candidates): PathGlobs})
             )
             init_paths = {fc.path for fc in contents if fc.content.strip()}
         else:

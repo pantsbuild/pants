@@ -321,3 +321,18 @@ def test_visibility_violation_raises_like_per_target() -> None:
         with pytest.raises(ExecutionError, match="DependencyRuleActionDeniedError"):
             _dependents(rule_runner, "lib/a.py", batched=batched, transitive=False)
 
+
+def test_file_name_with_glob_metacharacters(rule_runner: PythonRuleRunner) -> None:
+    """Generated targets store their source glob-escaped; the batched pass must still match it."""
+    rule_runner.write_files(
+        {
+            "pkg/__init__.py": "VERSION = 1\n",
+            "pkg/a.py": "X = 1\n",
+            "pkg/we[ird].py": "from pkg.a import X\n",
+            "pkg/BUILD": "python_sources()",
+        }
+    )
+    _assert_equivalent(rule_runner, ["pkg/a.py", "pkg/__init__.py"])
+    assert "pkg/we[[]ird].py" in _dependents(
+        rule_runner, "pkg/a.py", batched=True, transitive=False
+    )
