@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import pytest
 
@@ -18,6 +19,7 @@ from pants.backend.python.target_types import (
     PythonSourceTarget,
 )
 from pants.backend.visibility.rules import rules as visibility_rules
+from pants.core.target_types import ResourceTarget
 from pants.core.target_types import rules as core_target_types_rules
 from pants.engine.internals.parametrize import Parametrize
 from pants.engine.internals.scheduler import ExecutionError
@@ -28,7 +30,10 @@ from pants.engine.target import (
     FieldSet,
     InferDependenciesRequest,
     InferredDependencies,
+    Tags,
     Target,
+    ValidatedDependencies,
+    ValidateDependenciesRequest,
 )
 from pants.engine.unions import UnionRule
 from pants.testutil.python_rule_runner import PythonRuleRunner
@@ -73,7 +78,12 @@ def _make_rule_runner(*, extra_rules: tuple = ()) -> PythonRuleRunner:
             *core_target_types_rules(),
             *extra_rules,
         ],
-        target_types=[PythonSourcesGeneratorTarget, PythonSourceTarget, _ScriptWithoutConstraints],
+        target_types=[
+            PythonSourcesGeneratorTarget,
+            PythonSourceTarget,
+            ResourceTarget,
+            _ScriptWithoutConstraints,
+        ],
         objects={"parametrize": Parametrize},
     )
 
@@ -428,3 +438,41 @@ def test_init_file_outside_source_roots(rule_runner: PythonRuleRunner) -> None:
         per_target = _outcome(rule_runner, target, batched=False, args=args)
         batched = _outcome(rule_runner, target, batched=True, args=args)
         assert per_target == batched, f"{target}: per-target {per_target}, batched {batched}"
+
+
+@dataclass(frozen=True)
+class _TagFieldSet(FieldSet):
+    required_fields = (Tags,)
+
+    tags: Tags
+
+
+class _RejectForbiddenTag(ValidateDependenciesRequest):
+    field_set_type = _TagFieldSet
+
+
+@rule
+async def _reject_forbidden_tag(request: _RejectForbiddenTag) -> ValidatedDependencies:
+    if "forbidden" in (request.field_set.tags.value or ()):
+        raise ValueError(f"{request.field_set.address} is forbidden")
+    return ValidatedDependencies()
+
+
+def test_validation_runs_for_targets_without_edges() -> None:
+    rule_runner = _make_rule_runner(
+        extra_rules=(
+            _reject_forbidden_tag,
+            UnionRule(ValidateDependenciesRequest, _RejectForbiddenTag),
+        )
+    )
+    rule_runner.write_files(
+        {
+            **_FILES,
+            "data/r.txt": "",
+            "data/BUILD": 'resource(name="r", source="r.txt", tags=["forbidden"])',
+        }
+    )
+    for batched in (False, True):
+        with pytest.raises(ExecutionError, match="is forbidden"):
+            _dependents(rule_runner, "pkg/a.py", batched=batched, transitive=False)
+

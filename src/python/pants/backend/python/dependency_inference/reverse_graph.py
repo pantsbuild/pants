@@ -40,6 +40,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import PurePath
 from typing import cast
 
@@ -110,8 +111,9 @@ _REPRODUCED_INFERENCE = frozenset({InferPythonImportDependencies, InferInitDepen
 
 logger = logging.getLogger(__name__)
 
-# Large enough to amortize a parse call, small enough to spread a big source root across cores.
-_PARSE_CHUNK_SIZE = 1000
+# Targets per memoized chunk of the batched pass: large enough to amortize a parse call, small
+# enough to spread the work across cores and to keep an edit's recomputation small.
+_CHUNK_SIZE = 1000
 
 # Inverts `glob.escape`, which target generation applies to each generated source path (#15381).
 _GLOB_ESCAPED_CHAR = re.compile(r"\[([*?\[])\]")
@@ -121,49 +123,117 @@ class PythonReverseDependencyGraphImpl(ReverseDependencyGraphImpl):
     pass
 
 
-@rule(desc="Map all targets to their dependents (batched, first-party Python)")
-async def python_reverse_dependency_graph(
-    request: PythonReverseDependencyGraphImpl,
-    all_targets: AllUnexpandedTargets,
+@dataclass(frozen=True)
+class _InitFiles:
+    """Each `__init__.py` or `__init__.pyi` that `__init__.py` inference can add, with its owners."""
+
+    owners: FrozenDict[str, tuple[tuple[Address, str | None], ...]]
+
+
+@dataclass(frozen=True)
+class _BatchChunk:
+    targets: tuple[Target, ...]
+    init_files: _InitFiles
+
+
+@dataclass(frozen=True)
+class _BatchChunkResult:
+    # (dependency, dependent) for each edge of the chunk's batched targets.
+    edges: tuple[tuple[Address, Address], ...]
+    # The chunk's targets that need the per-target rule: those the batch does not reproduce, and
+    # batched targets whose inference does more than add owned edges.
+    per_target: tuple[Target, ...]
+    python_sources: int
+    batched: int
+    blocking_inference: tuple[tuple[str, int], ...]
+
+
+def _source_path(tgt: Target) -> tuple[str, str] | None:
+    """The file a target's source field names, and the glob that matches exactly that file."""
+    glob = tgt.get(PythonSourceField).file_path
+    if not glob:
+        return None
+    return _GLOB_ESCAPED_CHAR.sub(r"\1", glob), glob
+
+
+def _resolve_of(tgt: Target, python_setup: PythonSetup) -> str | None:
+    return (
+        tgt[PythonResolveField].normalized_value(python_setup)
+        if tgt.has_field(PythonResolveField)
+        else None
+    )
+
+
+def _has_explicit_or_special_deps(tgt: Target) -> bool:
+    return bool(tgt.get(Dependencies).value) or any(
+        isinstance(f, SpecialCasedDependencies) for f in tgt.field_values.values()
+    )
+
+
+@rule
+async def find_batchable_init_files(
+    all_targets: AllUnexpandedTargets, python_infer: PythonInferSubsystem, python_setup: PythonSetup
+) -> _InitFiles:
+    if python_infer.init_files is InitFilesInference.never:
+        return _InitFiles(FrozenDict())
+    owners: defaultdict[str, list[tuple[Address, str | None]]] = defaultdict(list)
+    globs: dict[str, str] = {}
+    for tgt in all_targets:
+        if not tgt.has_field(PythonSourceField):
+            continue
+        source = _source_path(tgt)
+        if source and os.path.basename(source[0]) in ("__init__.py", "__init__.pyi"):
+            owners[source[0]].append((tgt.address, _resolve_of(tgt, python_setup)))
+            globs[source[0]] = source[1]
+    if not owners:
+        return _InitFiles(FrozenDict())
+    # Like `find_ancestor_files`, count only files that exist (and, for `content_only`, are not
+    # empty).
+    path_globs = PathGlobs(sorted(globs.values()))
+    if python_infer.init_files is InitFilesInference.content_only:
+        contents = await get_digest_contents(**implicitly({path_globs: PathGlobs}))
+        present = {fc.path for fc in contents if fc.content.strip()}
+    else:
+        snapshot = await digest_to_snapshot(await path_globs_to_digest(path_globs))
+        present = set(snapshot.files)
+    return _InitFiles(FrozenDict({p: tuple(o) for p, o in sorted(owners.items()) if p in present}))
+
+
+@rule
+async def batch_reverse_graph_chunk(
+    chunk: _BatchChunk,
     union_membership: UnionMembership,
     python_infer: PythonInferSubsystem,
     python_setup: PythonSetup,
     target_types_to_generate_requests: TargetTypesToGenerateTargetsRequests,
     local_environment_name: ChosenLocalEnvironmentName,
-) -> MaybeReverseDependencyGraph:
-    if python_infer.assets:
-        return MaybeReverseDependencyGraph(None)
-
+) -> _BatchChunkResult:
     all_inference = cast(
         "Sequence[type[InferDependenciesRequest]]", union_membership.get(InferDependenciesRequest)
     )
     unreproduced = [req for req in all_inference if req not in _REPRODUCED_INFERENCE]
+    blocking_inference: Counter[str] = Counter()
 
-    def has_explicit_or_special_deps(tgt) -> bool:
-        return bool(tgt.get(Dependencies).value) or any(
-            isinstance(f, SpecialCasedDependencies) for f in tgt.field_values.values()
-        )
-
-    def is_batchable(tgt) -> bool:
+    def is_batchable(tgt: Target) -> bool:
         # A "simple" first-party python_source: its deps come only from import + __init__ inference,
         # both of which we reproduce. Parametrization is fine (the file is parsed once and resolved
         # per-resolve); explicit/special-cased deps are not (they go through `_fill_parameters` and
         # other handling), nor is any inference backend we don't reproduce.
         if not tgt.has_field(PythonSourceField):
             return False
-        if has_explicit_or_special_deps(tgt):
+        if _has_explicit_or_special_deps(tgt):
             return False
         blockers = [req for req in unreproduced if req.infer_from.is_applicable(tgt)]
         blocking_inference.update(req.__name__ for req in blockers)
         return not blockers
 
-    def contributes_no_edges(tgt) -> bool:
+    def contributes_no_edges(tgt: Target) -> bool:
         # A target with no explicit/special-cased deps, to which no dependency inference applies, and
         # which is not a generator (generators inject deps on their generated targets), resolves to
         # zero dependencies -- so it contributes nothing to the reverse graph and can be skipped
         # entirely rather than paying for a `resolve_dependencies` call (e.g. `file`, `resource`,
         # and `python_requirement` targets, which dominate large repos).
-        if has_explicit_or_special_deps(tgt):
+        if _has_explicit_or_special_deps(tgt):
             return False
         if any(req.infer_from.is_applicable(tgt) for req in all_inference):
             return False
@@ -174,41 +244,27 @@ async def python_reverse_dependency_graph(
             return False
         return True
 
-    # The file a target's source field names, and the glob that matches exactly that file.
-    source_glob: dict[str, str] = {}
-
-    def source_path(tgt) -> str | None:
-        glob = tgt.get(PythonSourceField).file_path
-        if not glob:
-            return None
-        path = _GLOB_ESCAPED_CHAR.sub(r"\1", glob)
-        source_glob[path] = glob
-        return path
-
-    def resolve_of(tgt) -> str | None:
-        return (
-            tgt[PythonResolveField].normalized_value(python_setup)
-            if tgt.has_field(PythonResolveField)
-            else None
-        )
-
     # Batched units: one (address, resolve, file_path) per batchable target. Several units can share
     # a file_path (parametrizations of the same source); the file is parsed once and each unit
     # contributes edges at its own resolve.
     batched_units: list[tuple[Address, str | None, str]] = []
     batched_tgts: dict[Address, Target] = {}
+    source_glob: dict[str, str] = {}
     # A batchable target may still lack the fields one of the two reproduced inferences requires,
     # and `find_ancestor_files` only looks for the ancestors of `.py` and `.pyi` files.
     infers_imports: set[Address] = set()
     infers_inits: set[Address] = set()
-    per_target_tgts = []
-    blocking_inference: Counter[str] = Counter()
+    per_target_tgts: list[Target] = []
+    # Edge-less targets still go through `validate_dependencies`, with no dependencies, as they
+    # would in `resolve_dependencies`.
+    edgeless_tgts: list[Target] = []
     python_source_count = 0
-    for tgt in all_targets:
+    for tgt in chunk.targets:
         if tgt.has_field(PythonSourceField):
             python_source_count += 1
-        if is_batchable(tgt) and (fp := source_path(tgt)):
-            batched_units.append((tgt.address, resolve_of(tgt), fp))
+        if is_batchable(tgt) and (source := _source_path(tgt)):
+            fp, source_glob[fp] = source
+            batched_units.append((tgt.address, _resolve_of(tgt, python_setup), fp))
             batched_tgts[tgt.address] = tgt
             if PythonImportDependenciesInferenceFieldSet.is_applicable(tgt):
                 infers_imports.add(tgt.address)
@@ -216,115 +272,41 @@ async def python_reverse_dependency_graph(
                 (".py", ".pyi")
             ):
                 infers_inits.add(tgt.address)
-        elif not contributes_no_edges(tgt):
-            # Targets that contribute no edges (no deps, no inference, not a generator) are dropped.
+        elif contributes_no_edges(tgt):
+            edgeless_tgts.append(tgt)
+        else:
             per_target_tgts.append(tgt)
-
-    # An inference backend that applies to every Python source (Django's, for example) makes the
-    # option a silent no-op, so say which backends kept the sources out of the batch.
-    if python_source_count and len(batched_units) < python_source_count / 2:
-        blockers_desc = ", ".join(
-            f"{name} ({count})" for name, count in blocking_inference.most_common()
-        )
-        logger.warning(
-            f"`[dependents-inference].use_batched_python` batched only {len(batched_units)} of "
-            f"{python_source_count} Python source targets, so it saves little. The rest go "
-            "through per-target dependency resolution"
-            + (
-                f", most because these inference backends, which the batched pass does not "
-                f"reproduce, apply to them: {blockers_desc}."
-                if blockers_desc
-                else "."
-            )
-        )
-
-    address_to_dependents: defaultdict[Address, set[Address]] = defaultdict(set)
-    # Each batched unit's dependencies, which must also pass `validate_dependencies` as they would
-    # in `resolve_dependencies`.
-    batched_dependencies: defaultdict[Address, set[Address]] = defaultdict(set)
-
-    async def add_per_target_edges(tgts: list[Target]) -> None:
-        results = await concurrently(
-            resolve_dependencies(
-                DependenciesRequest(
-                    tgt.get(Dependencies), should_traverse_deps_predicate=AlwaysTraverseDeps()
-                ),
-                **implicitly(),
-            )
-            for tgt in tgts
-        )
-        for tgt, deps in zip(tgts, results):
-            for dep in deps:
-                address_to_dependents[dep].add(tgt.address)
-
-    def result() -> MaybeReverseDependencyGraph:
-        return MaybeReverseDependencyGraph(
-            AddressToDependents(
-                FrozenDict(
-                    {a: FrozenOrderedSet(sorted(d)) for a, d in address_to_dependents.items()}
-                )
-            )
-        )
-
-    if not batched_units:
-        await add_per_target_edges(per_target_tgts)
-        return result()
 
     # Batched units whose inference has a side effect or an edge the batched pass does not
     # reproduce: an unowned import (which may raise under `unowned_dependency_behavior`, or must
     # become an edge on DELETED_ADDRESS when a deleted file provided it), an import that stays
-    # ambiguous (which warns), or an asset reference. They go to the per-target rule instead.
+    # ambiguous (which warns), or a file that is missing or outside every source root. They go to
+    # the per-target rule instead.
     fallback: set[Address] = set()
-
-    # Every first-party python_source file -> the (address, resolve) of each target owning it
-    # (across parametrizations), for `__init__.py` ownership resolution.
-    py_source_info: defaultdict[str, list[tuple[Address, str | None]]] = defaultdict(list)
-    for tgt in all_targets:
-        if tgt.has_field(PythonSourceField):
-            fp = source_path(tgt)
-            if fp:
-                py_source_info[fp].append((tgt.address, resolve_of(tgt)))
+    # Each batched unit's dependencies.
+    batched_dependencies: defaultdict[Address, set[Address]] = defaultdict(set)
 
     # Group unique source files by source root: parsing strips source roots, and two files in
     # *different* roots can strip to the same path (e.g. top-level `__init__.py`), which would
-    # collide when parsed together. Each root's files are then split into chunks that are
-    # snapshotted and parsed concurrently, since one parse call runs on one thread.
+    # collide when parsed together.
     unit_paths = sorted({fp for (_, _, fp) in batched_units})
-    source_roots = await get_optional_source_roots(SourceRootsRequest.for_files(unit_paths))
     root_to_paths: defaultdict[str, list[str]] = defaultdict(list)
-    rootless_paths: set[str] = set()
-    for path in unit_paths:
-        optional_root = source_roots.path_to_optional_root[PurePath(path)].source_root
-        if optional_root is None:
-            rootless_paths.add(path)
-        else:
-            root_to_paths[str(optional_root.path)].append(path)
-    # The per-target rule decides what a file outside every source root means.
-    fallback.update(addr for (addr, _, fp) in batched_units if fp in rootless_paths)
-    chunks = [
-        (root, paths[i : i + _PARSE_CHUNK_SIZE])
-        for root, paths in root_to_paths.items()
-        for i in range(0, len(paths), _PARSE_CHUNK_SIZE)
-    ]
-    init_candidates = [
-        p for p in py_source_info if os.path.basename(p) in ("__init__.py", "__init__.pyi")
-    ]
-    unit_path_set = set(unit_paths)
-    unchunked_paths = sorted(
-        rootless_paths.union(p for p in init_candidates if p not in unit_path_set)
-    )
+    if unit_paths:
+        source_roots = await get_optional_source_roots(SourceRootsRequest.for_files(unit_paths))
+        for path in unit_paths:
+            optional_root = source_roots.path_to_optional_root[PurePath(path)].source_root
+            if optional_root is not None:
+                root_to_paths[str(optional_root.path)].append(path)
+    roots = list(root_to_paths)
     digests = await concurrently(
-        path_globs_to_digest(PathGlobs(tuple(source_glob[p] for p in paths)))
-        for paths in (*(paths for (_, paths) in chunks), unchunked_paths)
+        path_globs_to_digest(PathGlobs(tuple(source_glob[p] for p in root_to_paths[root])))
+        for root in roots
     )
     snapshots = await concurrently(digest_to_snapshot(d) for d in digests)
-    chunk_snapshots = snapshots[: len(chunks)]
-
-    # A source field can name a file that does not exist. Per-target resolution then raises when it
-    # hydrates the sources, and `find_ancestor_files` only returns `__init__.py` files that exist.
+    # A source field can name a file that does not exist; per-target resolution then raises when
+    # it hydrates the sources.
     existing_files = {f for snapshot in snapshots for f in snapshot.files}
     fallback.update(addr for (addr, _, fp) in batched_units if fp not in existing_files)
-    init_candidates = [p for p in init_candidates if p in existing_files]
 
     import_units = [
         unit for unit in batched_units if unit[0] in infers_imports and unit[0] not in fallback
@@ -334,15 +316,16 @@ async def python_reverse_dependency_graph(
             parse_python_dependencies(
                 ParsePythonDependenciesRequest(SourceFiles(snapshot, ())), **implicitly()
             )
-            for snapshot in chunk_snapshots
+            for snapshot in snapshots
         )
 
         # file_path -> parsed imports (the same for every parametrization of the file).
         path_to_imports: dict[str, ParsedPythonImports] = {}
         parsed_paths: set[str] = set()
-        for (root, paths), parsed in zip(chunks, parses):
+        for root, parsed in zip(roots, parses):
             stripped_to_path = {
-                (path if root == "." else path[len(root) + 1 :]): path for path in paths
+                (path if root == "." else path[len(root) + 1 :]): path
+                for path in root_to_paths[root]
             }
             for stripped, file_deps in parsed.path_to_deps.items():
                 full_path = stripped_to_path.get(stripped)
@@ -353,7 +336,6 @@ async def python_reverse_dependency_graph(
                     path_to_imports[full_path] = file_deps.imports
         # A unit whose file is missing from the parse would otherwise silently get no import edges.
         fallback.update(addr for (addr, _, fp) in import_units if fp not in parsed_paths)
-
         # `resolve_parsed_dependencies` takes locality from the source root of the target's
         # address (its BUILD file's directory), which differs from the file's own source root when
         # a nested source root sits between them.
@@ -429,14 +411,8 @@ async def python_reverse_dependency_graph(
                     fallback.add(importer)
 
     # `__init__.py` inference for the batched units, per resolve.
-    if python_infer.init_files is not InitFilesInference.never:
-        if python_infer.init_files is InitFilesInference.content_only and init_candidates:
-            contents = await get_digest_contents(
-                **implicitly({PathGlobs(source_glob[p] for p in init_candidates): PathGlobs})
-            )
-            init_paths = {fc.path for fc in contents if fc.content.strip()}
-        else:
-            init_paths = set(init_candidates)
+    init_owners = chunk.init_files.owners
+    if python_infer.init_files is not InitFilesInference.never and init_owners:
         for importer, importer_resolve, fp in batched_units:
             if importer in fallback or importer not in infers_inits:
                 continue
@@ -448,38 +424,119 @@ async def python_reverse_dependency_graph(
             for pkg in chain:
                 for name in ("__init__.py", "__init__.pyi"):
                     init_path = os.path.join(pkg, name) if pkg else name
-                    if init_path == fp or init_path not in init_paths:
+                    if init_path == fp:
                         continue
                     # `infer_python_init_dependencies` only adds init owners in the same resolve.
-                    for owner_addr, owner_resolve in py_source_info.get(init_path, ()):
+                    for owner_addr, owner_resolve in init_owners.get(init_path, ()):
                         if owner_resolve == importer_resolve and owner_addr != importer:
                             batched_dependencies[importer].add(owner_addr)
 
-    validated_tgts = [tgt for addr, tgt in batched_tgts.items() if addr not in fallback]
+    validated = [
+        *(
+            (tgt, batched_dependencies.get(addr, ()))
+            for addr, tgt in batched_tgts.items()
+            if addr not in fallback
+        ),
+        *((tgt, ()) for tgt in edgeless_tgts),
+    ]
+    validate_request_types = union_membership.get(ValidateDependenciesRequest)
     await concurrently(
         validate_dependencies(
             **implicitly(
                 {
                     vd_request_type(
                         vd_request_type.field_set_type.create(tgt),  # type: ignore[misc]
-                        Addresses(sorted(batched_dependencies.get(tgt.address, ()))),
+                        Addresses(sorted(dependencies)),
                     ): ValidateDependenciesRequest,
                     local_environment_name.val: EnvironmentName,
                 }
             )
         )
-        for tgt in validated_tgts
-        for vd_request_type in union_membership.get(ValidateDependenciesRequest)
+        for tgt, dependencies in validated
+        for vd_request_type in validate_request_types
         if vd_request_type.field_set_type.is_applicable(tgt)  # type: ignore[misc]
     )
-    for tgt in validated_tgts:
-        for dependency in batched_dependencies.get(tgt.address, ()):
-            address_to_dependents[dependency].add(tgt.address)
-
-    await add_per_target_edges(
-        [*per_target_tgts, *(batched_tgts[addr] for addr in sorted(fallback))]
+    return _BatchChunkResult(
+        edges=tuple(
+            (dependency, addr)
+            for addr in sorted(batched_dependencies)
+            if addr not in fallback
+            for dependency in sorted(batched_dependencies[addr])
+        ),
+        per_target=(*per_target_tgts, *(batched_tgts[addr] for addr in sorted(fallback))),
+        python_sources=python_source_count,
+        batched=len(batched_units),
+        blocking_inference=tuple(sorted(blocking_inference.items())),
     )
-    return result()
+
+
+@rule(desc="Map all targets to their dependents (batched, first-party Python)")
+async def python_reverse_dependency_graph(
+    request: PythonReverseDependencyGraphImpl,
+    all_targets: AllUnexpandedTargets,
+    python_infer: PythonInferSubsystem,
+) -> MaybeReverseDependencyGraph:
+    if python_infer.assets:
+        return MaybeReverseDependencyGraph(None)
+
+    # Fixed slices of the target list, each its own memoized node, so that after an edit only the
+    # chunks whose sources changed run again.
+    init_files = await find_batchable_init_files(**implicitly())
+    targets = tuple(all_targets)
+    chunks = await concurrently(
+        batch_reverse_graph_chunk(
+            _BatchChunk(targets[i : i + _CHUNK_SIZE], init_files), **implicitly()
+        )
+        for i in range(0, len(targets), _CHUNK_SIZE)
+    )
+
+    python_sources = sum(c.python_sources for c in chunks)
+    batched = sum(c.batched for c in chunks)
+    # An inference backend that applies to every Python source (Django's, for example) makes the
+    # option a silent no-op, so say which backends kept the sources out of the batch.
+    if python_sources and batched < python_sources / 2:
+        blocking_inference: Counter[str] = Counter()
+        for c in chunks:
+            blocking_inference.update(dict(c.blocking_inference))
+        blockers_desc = ", ".join(
+            f"{name} ({count})" for name, count in blocking_inference.most_common()
+        )
+        logger.warning(
+            f"`[dependents-inference].use_batched_python` batched only {batched} of "
+            f"{python_sources} Python source targets, so it saves little. The rest go "
+            "through per-target dependency resolution"
+            + (
+                f", most because these inference backends, which the batched pass does not "
+                f"reproduce, apply to them: {blockers_desc}."
+                if blockers_desc
+                else "."
+            )
+        )
+
+    address_to_dependents: defaultdict[Address, set[Address]] = defaultdict(set)
+    for c in chunks:
+        for dependency, dependent in c.edges:
+            address_to_dependents[dependency].add(dependent)
+
+    per_target_tgts = [tgt for c in chunks for tgt in c.per_target]
+    results = await concurrently(
+        resolve_dependencies(
+            DependenciesRequest(
+                tgt.get(Dependencies), should_traverse_deps_predicate=AlwaysTraverseDeps()
+            ),
+            **implicitly(),
+        )
+        for tgt in per_target_tgts
+    )
+    for tgt, deps in zip(per_target_tgts, results):
+        for dep in deps:
+            address_to_dependents[dep].add(tgt.address)
+
+    return MaybeReverseDependencyGraph(
+        AddressToDependents(
+            FrozenDict({a: FrozenOrderedSet(sorted(d)) for a, d in address_to_dependents.items()})
+        )
+    )
 
 
 def rules():
