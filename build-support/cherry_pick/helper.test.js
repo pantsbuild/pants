@@ -9,9 +9,18 @@ function expect_owner_repo(obj) {
   expect(obj.owner).toBe(OWNER);
 }
 
-function get_octokit(milestone) {
+const MERGE_COMMIT = "5b01f3797d102ca97969bef746bfa8d72c75832a";
+
+function get_octokit(milestone, associated_pulls = []) {
   return {
     rest: {
+      repos: {
+        listPullRequestsAssociatedWithCommit: jest.fn((obj) => {
+          expect_owner_repo(obj);
+          expect(obj.commit_sha).toBe(MERGE_COMMIT);
+          return { data: associated_pulls };
+        }),
+      },
       actions: {
         listRepoWorkflows: jest.fn((obj) => {
           return {
@@ -35,7 +44,7 @@ function get_octokit(milestone) {
           expect_owner_repo(obj);
           return {
             data: {
-              merge_commit_sha: "5b01f3797d102ca97969bef746bfa8d72c75832a",
+              merge_commit_sha: MERGE_COMMIT,
               milestone: milestone,
               merged_by: {
                 login: "steve_buscemi",
@@ -70,11 +79,7 @@ function get_context() {
       owner: OWNER,
       repo: REPO,
     },
-    issue: {
-      owner: OWNER,
-      repo: REPO,
-      number: 19214,
-    },
+    payload: {},
     runId: 5148273558,
     workflow: "Auto Cherry-Picker",
   };
@@ -91,6 +96,7 @@ test("get_prereqs fails when no milestone", async () => {
     octokit: get_octokit(null),
     context: get_context(),
     core: get_core(),
+    pull_number: 19214,
   });
 
   const result = await helper.get_prereqs();
@@ -118,6 +124,7 @@ test("get_prereqs ok_with_no_relevant_milestones", async () => {
     octokit: get_octokit({ title: "2.16.x" }),
     context: get_context(),
     core: get_core(),
+    pull_number: 19214,
   });
 
   let project_milestones = [];
@@ -178,6 +185,7 @@ test("cherry_pick_finished one pass one fail", async () => {
     octokit: get_octokit(),
     context: get_context(),
     core: get_core(),
+    pull_number: 19214,
   });
 
   helper.octokit.rest.pulls.list.mockImplementation((obj) => {
@@ -248,6 +256,7 @@ test("cherry_pick_finished all pass", async () => {
     octokit: get_octokit(),
     context: get_context(),
     core: get_core(),
+    pull_number: 19214,
   });
 
   helper.octokit.rest.pulls.list.mockImplementation((obj) => {
@@ -279,4 +288,43 @@ Thanks again for your contributions!
 
 :robot: [Beep Boop here's my run link](https://github.com/pantsbuild/pants/actions/runs/5148273558)`,
   );
+});
+
+test("find_pull_to_cherry_pick finds the PR from the pushed commit", async () => {
+  const helper = new Helper({
+    octokit: get_octokit(null, [
+      { number: 19000, merge_commit_sha: "deadbeef", labels: [] },
+      {
+        number: 19214,
+        merge_commit_sha: MERGE_COMMIT,
+        labels: [{ name: "needs-cherrypick" }],
+      },
+    ]),
+    context: get_context(),
+    core: get_core(),
+  });
+
+  expect(await helper.find_pull_to_cherry_pick(MERGE_COMMIT)).toBe(19214);
+});
+
+test("find_pull_to_cherry_pick skips a commit not needing cherry-pick", async () => {
+  for (const associated_pulls of [
+    [],
+    [{ number: 19214, merge_commit_sha: MERGE_COMMIT, labels: [] }],
+    [
+      {
+        number: 19214,
+        merge_commit_sha: "deadbeef",
+        labels: [{ name: "needs-cherrypick" }],
+      },
+    ],
+  ]) {
+    const helper = new Helper({
+      octokit: get_octokit(null, associated_pulls),
+      context: get_context(),
+      core: get_core(),
+    });
+
+    expect(await helper.find_pull_to_cherry_pick(MERGE_COMMIT)).toBe(null);
+  }
 });
