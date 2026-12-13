@@ -504,5 +504,9 @@ def test_file_outside_source_roots_reports_the_same_error(rule_runner: PythonRul
     for batched in (False, True):
         with pytest.raises(ExecutionError, match="No source root found for `src/__init__.py`"):
             _dependents(
-                rule_runner, "src/python/pkg/a.py", batched=batched, transitive=False, extra_global_args=args
+                rule_runner,
+                "src/python/pkg/a.py",
+                batched=batched,
+                transitive=False,
+                extra_global_args=args,
             )
