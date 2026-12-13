@@ -37,7 +37,9 @@ from __future__ import annotations
 
 import os
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import PurePath
+from typing import cast
 
 from pants.backend.project_info.dependents import (
     AddressToDependents,
@@ -48,6 +50,7 @@ from pants.backend.python.dependency_inference.default_unowned_dependencies impo
     DEFAULT_UNOWNED_DEPENDENCIES,
 )
 from pants.backend.python.dependency_inference.module_mapper import (
+    PythonModuleOwners,
     PythonModuleOwnersRequest,
     map_module_to_address,
 )
@@ -111,7 +114,9 @@ async def python_reverse_dependency_graph(
     if python_infer.assets:
         return MaybeReverseDependencyGraph(None)
 
-    all_inference = union_membership.get(InferDependenciesRequest)
+    all_inference = cast(
+        "Sequence[type[InferDependenciesRequest]]", union_membership.get(InferDependenciesRequest)
+    )
     unreproduced = [req for req in all_inference if req not in _REPRODUCED_INFERENCE]
 
     def has_explicit_or_special_deps(tgt) -> bool:
@@ -173,7 +178,6 @@ async def python_reverse_dependency_graph(
     address_to_dependents: defaultdict[Address, set[Address]] = defaultdict(set)
 
     async def add_per_target_edges(tgts: list[Target]) -> None:
-        # The production rule, exactly correct for every tricky case.
         results = await concurrently(
             resolve_dependencies(
                 DependenciesRequest(
@@ -215,7 +219,6 @@ async def python_reverse_dependency_graph(
             if fp:
                 py_source_info[fp].append((tgt.address, resolve_of(tgt)))
 
-    # ---- Batched import inference ----
     if python_infer.imports:
         # Group unique source files by source root: parsing strips source roots, and two files in
         # *different* roots can strip to the same path (e.g. top-level `__init__.py`), which would
@@ -247,9 +250,9 @@ async def python_reverse_dependency_graph(
                 for path in root_to_paths[root]
             }
             for stripped, file_deps in parsed.path_to_deps.items():
-                path = stripped_to_path.get(stripped)
-                if path is not None and file_deps.imports:
-                    path_to_imports[path] = file_deps.imports
+                full_path = stripped_to_path.get(stripped)
+                if full_path is not None and file_deps.imports:
+                    path_to_imports[full_path] = file_deps.imports
 
         # `resolve_parsed_dependencies` takes locality from the source root of the target's
         # address (its BUILD file's directory), which differs from the file's own source root when
@@ -270,7 +273,7 @@ async def python_reverse_dependency_graph(
             if fp in path_to_imports
         ]
 
-        # Phase 1: resolve each (module, resolve) once, ignoring locality.
+        # Resolve each (module, resolve) once, ignoring locality.
         mr_list = sorted(
             {(m, r) for (_, r, _, mods) in file_imports for m in mods},
             key=lambda x: (x[0], x[1] or ""),
@@ -284,9 +287,9 @@ async def python_reverse_dependency_graph(
                 ),
             )
         )
-        # Phase 2: under `by_source_root`, ambiguous modules are disambiguated using the importer's
+        # Under `by_source_root`, ambiguous modules are then disambiguated using the importer's
         # source root as locality (matching `resolve_parsed_dependencies`).
-        mrl_owners: dict[tuple[str, str | None, str], object] = {}
+        mrl_owners: dict[tuple[str, str | None, str], PythonModuleOwners] = {}
         if python_infer.ambiguity_resolution == AmbiguityResolution.by_source_root:
             mrl_list = sorted(
                 {
@@ -329,7 +332,7 @@ async def python_reverse_dependency_graph(
             if importer not in fallback:
                 address_to_dependents[owner].add(importer)
 
-    # ---- Batched `__init__.py` inference (resolve-aware), for the batched units. ----
+    # `__init__.py` inference for the batched units, per resolve.
     if python_infer.init_files is not InitFilesInference.never:
         init_candidates = [
             p for p in py_source_info if os.path.basename(p) in ("__init__.py", "__init__.pyi")

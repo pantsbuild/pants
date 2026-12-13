@@ -2,16 +2,14 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 from __future__ import annotations
 
-from textwrap import dedent
-
 import pytest
 
+from pants.backend.project_info.dependents import DependentsGoal
+from pants.backend.project_info.dependents import rules as dependents_rules
 from pants.backend.python import target_types_rules
 from pants.backend.python.dependency_inference import reverse_graph
 from pants.backend.python.dependency_inference import rules as dependency_inference_rules
 from pants.backend.python.target_types import PythonSourcesGeneratorTarget
-from pants.backend.project_info.dependents import DependentsGoal
-from pants.backend.project_info.dependents import rules as dependents_rules
 from pants.core.target_types import rules as core_target_types_rules
 from pants.engine.internals.parametrize import Parametrize
 from pants.engine.internals.scheduler import ExecutionError
@@ -134,10 +132,18 @@ def test_batched_matches_per_target_parametrized_resolves(rule_runner: PythonRul
     for target in targets:
         for transitive in (False, True):
             per_target = _dependents(
-                rule_runner, target, batched=False, transitive=transitive, extra_global_args=resolve_args
+                rule_runner,
+                target,
+                batched=False,
+                transitive=transitive,
+                extra_global_args=resolve_args,
             )
             batched = _dependents(
-                rule_runner, target, batched=True, transitive=transitive, extra_global_args=resolve_args
+                rule_runner,
+                target,
+                batched=True,
+                transitive=transitive,
+                extra_global_args=resolve_args,
             )
             assert per_target == batched, (
                 f"Divergence for {target} (transitive={transitive}):\n"
@@ -166,7 +172,9 @@ def test_falls_back_when_ineligible(rule_runner: PythonRuleRunner) -> None:
                 transitive=transitive,
                 extra_global_args=("--python-infer-assets",),
             )
-            assert per_target == batched, f"{target} (transitive={transitive}) diverged via fallback"
+            assert per_target == batched, (
+                f"{target} (transitive={transitive}) diverged via fallback"
+            )
 
 
 _UNOWNED_FILES = {
@@ -223,5 +231,7 @@ def test_ambiguous_import_matches_per_target(rule_runner: PythonRuleRunner) -> N
         per_target = _dependents(
             rule_runner, target, batched=False, transitive=False, extra_global_args=args
         )
-        batched = _dependents(rule_runner, target, batched=True, transitive=False, extra_global_args=args)
+        batched = _dependents(
+            rule_runner, target, batched=True, transitive=False, extra_global_args=args
+        )
         assert per_target == batched

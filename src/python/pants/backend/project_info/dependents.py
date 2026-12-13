@@ -34,22 +34,18 @@ class AddressToDependents:
     mapping: FrozenDict[Address, FrozenOrderedSet[Address]]
 
 
-# -----------------------------------------------------------------------------------------------
-# Pluggable batched reverse-graph computation
-# -----------------------------------------------------------------------------------------------
-#
-# The default `map_addresses_to_dependents` resolves the dependencies of *every* target
-# individually, which fans out to tens of engine nodes per target. On large repositories a
-# language backend can usually compute the same reverse graph far more cheaply with a single
-# batched pass over its sources. Backends opt in by implementing this union; the result is used
-# only when it can reproduce the per-target result exactly (otherwise it returns `None` and we fall
-# back to the always-correct per-target algorithm).
-
-
 @union(in_scope_types=[EnvironmentName])
 @dataclass(frozen=True)
 class ReverseDependencyGraphImpl:
-    """A marker union for backend-provided batched reverse-dependency-graph implementations."""
+    """A marker union for backend-provided batched reverse-dependency-graph implementations.
+
+    The default `map_addresses_to_dependents` resolves the dependencies of every target
+    individually, which fans out to tens of engine nodes per target. On large repositories a
+    language backend can usually compute the same reverse graph far more cheaply in batched passes
+    over its sources. The result is used only when it reproduces the per-target result exactly;
+    otherwise the implementation returns `None` and the caller falls back to the per-target
+    algorithm.
+    """
 
 
 @dataclass(frozen=True)

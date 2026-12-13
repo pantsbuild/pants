@@ -7,8 +7,8 @@ See https://www.pantsbuild.org/docs/python-backend.
 """
 
 from pants.backend.python import target_types_rules
-from pants.backend.python.dependency_inference import rules as dependency_inference_rules
 from pants.backend.python.dependency_inference import reverse_graph as reverse_graph_rules
+from pants.backend.python.dependency_inference import rules as dependency_inference_rules
 from pants.backend.python.goals import (
     coverage_py,
     export,
