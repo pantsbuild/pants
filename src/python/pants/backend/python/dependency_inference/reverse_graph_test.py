@@ -2,6 +2,8 @@
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from pants.backend.project_info.dependents import DependentsGoal
@@ -19,7 +21,16 @@ from pants.backend.visibility.rules import rules as visibility_rules
 from pants.core.target_types import rules as core_target_types_rules
 from pants.engine.internals.parametrize import Parametrize
 from pants.engine.internals.scheduler import ExecutionError
-from pants.engine.target import COMMON_TARGET_FIELDS, Dependencies, Target
+from pants.engine.rules import rule
+from pants.engine.target import (
+    COMMON_TARGET_FIELDS,
+    Dependencies,
+    FieldSet,
+    InferDependenciesRequest,
+    InferredDependencies,
+    Target,
+)
+from pants.engine.unions import UnionRule
 from pants.testutil.python_rule_runner import PythonRuleRunner
 
 # Edges exercised below: import inference, `__init__.py` inference, explicit `dependencies=[...]`,
@@ -336,3 +347,66 @@ def test_file_name_with_glob_metacharacters(rule_runner: PythonRuleRunner) -> No
     assert "pkg/we[[]ird].py" in _dependents(
         rule_runner, "pkg/a.py", batched=True, transitive=False
     )
+
+
+class _EverySourceFieldSet(FieldSet):
+    required_fields = (PythonSourceField,)
+
+
+class _InferFromEverySource(InferDependenciesRequest):
+    infer_from = _EverySourceFieldSet
+
+
+@rule
+async def _infer_nothing_from_every_source(request: _InferFromEverySource) -> InferredDependencies:
+    return InferredDependencies([])
+
+
+def test_warns_when_another_inference_keeps_sources_out_of_the_batch(caplog) -> None:
+    rule_runner = _make_rule_runner(
+        extra_rules=(
+            _infer_nothing_from_every_source,
+            UnionRule(InferDependenciesRequest, _InferFromEverySource),
+        )
+    )
+    rule_runner.write_files(_FILES)
+    caplog.set_level(logging.WARNING)
+    _assert_equivalent(rule_runner, ["pkg/a.py"])
+    assert "_InferFromEverySource" in caplog.text
+    assert "batched only 0 of" in caplog.text
+
+
+def test_no_warning_when_most_sources_are_batched(rule_runner: PythonRuleRunner, caplog) -> None:
+    rule_runner.write_files(_FILES)
+    caplog.set_level(logging.WARNING)
+    _dependents(rule_runner, "pkg/a.py", batched=True, transitive=False)
+    assert "use_batched_python" not in caplog.text
+
+
+def _outcome(rule_runner: PythonRuleRunner, target: str, *, batched: bool, args: tuple[str, ...]):
+    try:
+        return _dependents(
+            rule_runner, target, batched=batched, transitive=False, extra_global_args=args
+        )
+    except ExecutionError as e:
+        return "must have 1 file" in str(e)
+
+
+@pytest.mark.parametrize("infer_imports", [True, False])
+def test_source_file_missing_matches_per_target(
+    rule_runner: PythonRuleRunner, infer_imports: bool
+) -> None:
+    rule_runner.write_files(
+        {
+            "pkg/a.py": "X = 1\n",
+            "pkg/BUILD": 'python_sources()\npython_source(name="init", source="__init__.py")',
+        }
+    )
+    args = (
+        "--python-infer-init-files=always",
+        f"--python-infer-imports={infer_imports}",
+    )
+    for target in ("pkg/a.py", "pkg:init"):
+        per_target = _outcome(rule_runner, target, batched=False, args=args)
+        batched = _outcome(rule_runner, target, batched=True, args=args)
+        assert per_target == batched, f"{target}: per-target {per_target}, batched {batched}"

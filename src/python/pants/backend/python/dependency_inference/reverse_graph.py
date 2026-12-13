@@ -35,9 +35,10 @@ batched target's dependencies still go through the `ValidateDependenciesRequest`
 
 from __future__ import annotations
 
+import logging
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from pathlib import PurePath
 from typing import cast
@@ -103,6 +104,8 @@ from pants.util.ordered_set import FrozenOrderedSet
 _REPRODUCED_INFERENCE = frozenset({InferPythonImportDependencies, InferInitDependencies})
 
 
+logger = logging.getLogger(__name__)
+
 # Inverts `glob.escape`, which target generation applies to each generated source path (#15381).
 _GLOB_ESCAPED_CHAR = re.compile(r"\[([*?\[])\]")
 
@@ -143,9 +146,9 @@ async def python_reverse_dependency_graph(
             return False
         if has_explicit_or_special_deps(tgt):
             return False
-        if any(req.infer_from.is_applicable(tgt) for req in unreproduced):
-            return False
-        return True
+        blockers = [req for req in unreproduced if req.infer_from.is_applicable(tgt)]
+        blocking_inference.update(req.__name__ for req in blockers)
+        return not blockers
 
     def contributes_no_edges(tgt) -> bool:
         # A target with no explicit/special-cased deps, to which no dependency inference applies, and
@@ -192,7 +195,11 @@ async def python_reverse_dependency_graph(
     infers_imports: set[Address] = set()
     infers_inits: set[Address] = set()
     per_target_tgts = []
+    blocking_inference: Counter[str] = Counter()
+    python_source_count = 0
     for tgt in all_targets:
+        if tgt.has_field(PythonSourceField):
+            python_source_count += 1
         if is_batchable(tgt) and (fp := source_path(tgt)):
             batched_units.append((tgt.address, resolve_of(tgt), fp))
             batched_tgts[tgt.address] = tgt
@@ -205,6 +212,24 @@ async def python_reverse_dependency_graph(
         elif not contributes_no_edges(tgt):
             # Targets that contribute no edges (no deps, no inference, not a generator) are dropped.
             per_target_tgts.append(tgt)
+
+    # An inference backend that applies to every Python source (Django's, for example) makes the
+    # option a silent no-op, so say which backends kept the sources out of the batch.
+    if python_source_count and len(batched_units) < python_source_count / 2:
+        blockers_desc = ", ".join(
+            f"{name} ({count})" for name, count in blocking_inference.most_common()
+        )
+        logger.warning(
+            f"`[dependents-inference].use_batched_python` batched only {len(batched_units)} of "
+            f"{python_source_count} Python source targets, so it saves little. The rest go "
+            "through per-target dependency resolution"
+            + (
+                f", most because these inference backends, which the batched pass does not "
+                f"reproduce, apply to them: {blockers_desc}."
+                if blockers_desc
+                else "."
+            )
+        )
 
     address_to_dependents: defaultdict[Address, set[Address]] = defaultdict(set)
     # Each batched unit's dependencies, which must also pass `validate_dependencies` as they would
@@ -253,7 +278,30 @@ async def python_reverse_dependency_graph(
             if fp:
                 py_source_info[fp].append((tgt.address, resolve_of(tgt)))
 
-    import_units = [unit for unit in batched_units if unit[0] in infers_imports]
+    # A source field can name a file that does not exist. Per-target resolution then raises when it
+    # hydrates the sources, and `find_ancestor_files` only returns `__init__.py` files that exist.
+    init_candidates = [
+        p for p in py_source_info if os.path.basename(p) in ("__init__.py", "__init__.pyi")
+    ]
+    existing_snapshot = await digest_to_snapshot(
+        await path_globs_to_digest(
+            PathGlobs(
+                sorted(
+                    {
+                        source_glob[p]
+                        for p in (*(fp for (_, _, fp) in batched_units), *init_candidates)
+                    }
+                )
+            )
+        )
+    )
+    existing_files = set(existing_snapshot.files)
+    fallback.update(addr for (addr, _, fp) in batched_units if fp not in existing_files)
+    init_candidates = [p for p in init_candidates if p in existing_files]
+
+    import_units = [
+        unit for unit in batched_units if unit[0] in infers_imports and unit[0] not in fallback
+    ]
     if python_infer.imports and import_units:
         # Group unique source files by source root: parsing strips source roots, and two files in
         # *different* roots can strip to the same path (e.g. top-level `__init__.py`), which would
@@ -372,9 +420,6 @@ async def python_reverse_dependency_graph(
 
     # `__init__.py` inference for the batched units, per resolve.
     if python_infer.init_files is not InitFilesInference.never:
-        init_candidates = [
-            p for p in py_source_info if os.path.basename(p) in ("__init__.py", "__init__.pyi")
-        ]
         if python_infer.init_files is InitFilesInference.content_only and init_candidates:
             contents = await get_digest_contents(
                 **implicitly({PathGlobs(source_glob[p] for p in init_candidates): PathGlobs})
