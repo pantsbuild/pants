@@ -301,7 +301,8 @@ def test_pants_ignored_file(repo: str) -> None:
         assert_count_loc(repo, dependents, expected_num_files=0)
 
 
-def test_deleted_file() -> None:
+@pytest.mark.parametrize("batched_python", [False, True])
+def test_deleted_file(batched_python: bool) -> None:
     with temporary_dir(root_dir=get_buildroot()) as worktree:
         _run_git(["init"])
         _run_git(["config", "user.email", "you@example.com"])
@@ -336,7 +337,12 @@ def test_deleted_file() -> None:
         _run_git(["commit", "-m", "blah"])
 
         delete_file("src/python/top/foo.py")
-        result = _run_pants_goal(worktree, "list", DependentsOption.TRANSITIVE)
+        result = _run_pants_goal(
+            worktree,
+            "list",
+            DependentsOption.TRANSITIVE,
+            extra_args=[f"--dependents-inference-use-batched-python={batched_python}"],
+        )
         result.assert_success()
         assert sorted(result.stdout.strip().splitlines()) == [
             "src/python/top/bar.py",

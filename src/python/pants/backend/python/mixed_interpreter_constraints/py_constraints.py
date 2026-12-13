@@ -6,6 +6,7 @@ import logging
 from collections import defaultdict
 from textwrap import fill, indent
 
+from pants.backend.project_info import dependents
 from pants.backend.project_info.dependents import DependentsRequest, find_dependents
 from pants.backend.python.subsystems.setup import PythonSetup
 from pants.backend.python.target_types import InterpreterConstraintsField
@@ -189,4 +190,4 @@ async def py_constraints(
 
 
 def rules():
-    return collect_rules()
+    return [*collect_rules(), *dependents.rules()]
