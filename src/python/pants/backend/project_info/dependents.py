@@ -85,10 +85,12 @@ class DependentsInferenceSubsystem(Subsystem):
             "parametrization, and resolves every other target (explicit `dependencies=`, "
             "special-cased dependency fields, `conftest.py`/asset/other inference backends, "
             "target generators) with the per-target algorithm, so the result is identical to "
-            "computing the graph per-target. The one case it does not reproduce is *raising* on "
-            "unowned imports under a non-default `[python-infer].unowned_dependency_behavior`; in a "
-            "repository with no unowned imports (the prerequisite for that setting to be silent) "
-            "the result is still identical. Off by default while it gains coverage."
+            "computing the graph per-target. Targets with an unowned or ambiguous import also go "
+            "per-target, so `[python-infer].unowned_dependency_behavior`, ambiguity warnings and "
+            "dependents of deleted files behave as before. The one check it skips for batched "
+            "targets is `validate_dependencies` (such as interpreter-constraint compatibility); "
+            "those errors still surface in goals that build the targets. Off by default while it "
+            "gains coverage."
         ),
         advanced=True,
     )

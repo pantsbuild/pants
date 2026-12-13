@@ -14,6 +14,7 @@ from pants.backend.project_info.dependents import DependentsGoal
 from pants.backend.project_info.dependents import rules as dependents_rules
 from pants.core.target_types import rules as core_target_types_rules
 from pants.engine.internals.parametrize import Parametrize
+from pants.engine.internals.scheduler import ExecutionError
 from pants.testutil.python_rule_runner import PythonRuleRunner
 
 # Edges exercised below: import inference, `__init__.py` inference, explicit `dependencies=[...]`,
@@ -166,3 +167,61 @@ def test_falls_back_when_ineligible(rule_runner: PythonRuleRunner) -> None:
                 extra_global_args=("--python-infer-assets",),
             )
             assert per_target == batched, f"{target} (transitive={transitive}) diverged via fallback"
+
+
+_UNOWNED_FILES = {
+    "pkg/__init__.py": "",
+    "pkg/a.py": "X = 1\n",
+    "pkg/b.py": "from pkg.a import X\nimport gone_mod\n",  # gone_mod has no owner
+    "pkg/BUILD": "python_sources()",
+}
+
+
+def test_unowned_import_errors_like_per_target(rule_runner: PythonRuleRunner) -> None:
+    """An importer with an unowned import goes per-target, so `error` raises in both paths."""
+    rule_runner.write_files(_UNOWNED_FILES)
+    for batched in (False, True):
+        with pytest.raises(ExecutionError, match="gone_mod"):
+            _dependents(
+                rule_runner,
+                "pkg/a.py",
+                batched=batched,
+                transitive=False,
+                extra_global_args=("--python-infer-unowned-dependency-behavior=error",),
+            )
+
+
+def test_unowned_import_matches_per_target(rule_runner: PythonRuleRunner) -> None:
+    """The importer's other edges survive its move to the per-target partition."""
+    rule_runner.write_files(_UNOWNED_FILES)
+    args = ("--python-infer-unowned-dependency-behavior=ignore",)
+    for transitive in (False, True):
+        per_target = _dependents(
+            rule_runner, "pkg/a.py", batched=False, transitive=transitive, extra_global_args=args
+        )
+        batched = _dependents(
+            rule_runner, "pkg/a.py", batched=True, transitive=transitive, extra_global_args=args
+        )
+        assert per_target == batched
+        assert "pkg/b.py" in batched
+
+
+def test_ambiguous_import_matches_per_target(rule_runner: PythonRuleRunner) -> None:
+    """An import that stays ambiguous sends its importer per-target: no edge, as per-target."""
+    rule_runner.write_files(
+        {
+            "one/dup.py": "",
+            "one/BUILD": "python_sources()",
+            "two/dup.py": "",
+            "two/BUILD": "python_sources()",
+            "app/main.py": "import dup\n",
+            "app/BUILD": "python_sources()",
+        }
+    )
+    args = ("--source-root-patterns=['/one', '/two', '/app']",)
+    for target in ("one/dup.py", "two/dup.py"):
+        per_target = _dependents(
+            rule_runner, target, batched=False, transitive=False, extra_global_args=args
+        )
+        batched = _dependents(rule_runner, target, batched=True, transitive=False, extra_global_args=args)
+        assert per_target == batched

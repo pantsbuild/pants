@@ -24,10 +24,13 @@ exactly what the per-target inference produces.
 
 It is opt-in (`[dependents-inference].use_batched_python`). The per-target partition uses the
 production rule, and the batched partition reproduces import/`__init__` inference exactly (honoring
-resolves and `[python-infer].ambiguity_resolution`), so the union equals the per-target graph. The
-only behavior it does not replicate is *raising* for unowned imports under
-`[python-infer].unowned_dependency_behavior = "error"`; in a repo with no unowned imports (the
-prerequisite for that mode to be silent) the result is identical.
+resolves and `[python-infer].ambiguity_resolution`), so the union equals the per-target graph. A
+batched target whose inference would do more than add owned edges -- an unowned import (which may
+raise under `[python-infer].unowned_dependency_behavior`, or must become an edge on the deleted-file
+pseudo-target), an import that stays ambiguous (which warns) -- is moved to the per-target
+partition, and with `[python-infer].assets` on the whole graph falls back to per-target. The one
+behavior it does not replicate is `validate_dependencies` (for example interpreter-constraint
+checks) on batched targets: those errors surface in the goals that build the targets, not here.
 """
 
 from __future__ import annotations
@@ -41,17 +44,22 @@ from pants.backend.project_info.dependents import (
     MaybeReverseDependencyGraph,
     ReverseDependencyGraphImpl,
 )
+from pants.backend.python.dependency_inference.default_unowned_dependencies import (
+    DEFAULT_UNOWNED_DEPENDENCIES,
+)
 from pants.backend.python.dependency_inference.module_mapper import (
     PythonModuleOwnersRequest,
     map_module_to_address,
 )
 from pants.backend.python.dependency_inference.parse_python_dependencies import (
+    ParsedPythonImports,
     ParsePythonDependenciesRequest,
     parse_python_dependencies,
 )
 from pants.backend.python.dependency_inference.rules import (
     InferInitDependencies,
     InferPythonImportDependencies,
+    _remove_ignored_imports,
 )
 from pants.backend.python.dependency_inference.subsystem import (
     AmbiguityResolution,
@@ -73,6 +81,7 @@ from pants.engine.target import (
     DependenciesRequest,
     InferDependenciesRequest,
     SpecialCasedDependencies,
+    Target,
     TargetTypesToGenerateTargetsRequests,
 )
 from pants.engine.unions import UnionMembership, UnionRule
@@ -99,6 +108,9 @@ async def python_reverse_dependency_graph(
     python_setup: PythonSetup,
     target_types_to_generate_requests: TargetTypesToGenerateTargetsRequests,
 ) -> MaybeReverseDependencyGraph:
+    if python_infer.assets:
+        return MaybeReverseDependencyGraph(None)
+
     all_inference = union_membership.get(InferDependenciesRequest)
     unreproduced = [req for req in all_inference if req not in _REPRODUCED_INFERENCE]
 
@@ -148,32 +160,34 @@ async def python_reverse_dependency_graph(
     # a file_path (parametrizations of the same source); the file is parsed once and each unit
     # contributes edges at its own resolve.
     batched_units: list[tuple[Address, str | None, str]] = []
+    batched_tgts: dict[Address, Target] = {}
     per_target_tgts = []
     for tgt in all_targets:
         if is_batchable(tgt) and (fp := tgt.get(PythonSourceField).file_path):
             batched_units.append((tgt.address, resolve_of(tgt), fp))
+            batched_tgts[tgt.address] = tgt
         elif not contributes_no_edges(tgt):
             # Targets that contribute no edges (no deps, no inference, not a generator) are dropped.
             per_target_tgts.append(tgt)
 
     address_to_dependents: defaultdict[Address, set[Address]] = defaultdict(set)
 
-    # ---- Per-target partition: the production rule, exactly correct for every tricky case. ----
-    if per_target_tgts:
-        per_target_results = await concurrently(
+    async def add_per_target_edges(tgts: list[Target]) -> None:
+        # The production rule, exactly correct for every tricky case.
+        results = await concurrently(
             resolve_dependencies(
                 DependenciesRequest(
                     tgt.get(Dependencies), should_traverse_deps_predicate=AlwaysTraverseDeps()
                 ),
                 **implicitly(),
             )
-            for tgt in per_target_tgts
+            for tgt in tgts
         )
-        for tgt, deps in zip(per_target_tgts, per_target_results):
+        for tgt, deps in zip(tgts, results):
             for dep in deps:
                 address_to_dependents[dep].add(tgt.address)
 
-    if not batched_units:
+    def result() -> MaybeReverseDependencyGraph:
         return MaybeReverseDependencyGraph(
             AddressToDependents(
                 FrozenDict(
@@ -181,6 +195,16 @@ async def python_reverse_dependency_graph(
                 )
             )
         )
+
+    if not batched_units:
+        await add_per_target_edges(per_target_tgts)
+        return result()
+
+    # Batched units whose inference has a side effect or an edge the batched pass does not
+    # reproduce: an unowned import (which may raise under `unowned_dependency_behavior`, or must
+    # become an edge on DELETED_ADDRESS when a deleted file provided it), an import that stays
+    # ambiguous (which warns), or an asset reference. They go to the per-target rule instead.
+    fallback: set[Address] = set()
 
     # Every first-party python_source file -> the (address, resolve) of each target owning it
     # (across parametrizations), for `__init__.py` ownership resolution.
@@ -215,8 +239,8 @@ async def python_reverse_dependency_graph(
             for s in snapshots
         )
 
-        # file_path -> list of imported module strings (same for every parametrization of the file).
-        path_to_imports: dict[str, list[str]] = {}
+        # file_path -> parsed imports (the same for every parametrization of the file).
+        path_to_imports: dict[str, ParsedPythonImports] = {}
         for root, parsed in zip(roots, parses):
             stripped_to_path = {
                 (path if root == "." else path[len(root) + 1 :]): path
@@ -225,11 +249,23 @@ async def python_reverse_dependency_graph(
             for stripped, file_deps in parsed.path_to_deps.items():
                 path = stripped_to_path.get(stripped)
                 if path is not None and file_deps.imports:
-                    path_to_imports[path] = list(file_deps.imports)
+                    path_to_imports[path] = file_deps.imports
 
-        # (importer_address, resolve, locality, modules) for every batched unit with imports.
-        file_imports: list[tuple[Address, str | None, str, list[str]]] = [
-            (addr, resolve, path_to_root[fp], path_to_imports[fp])
+        # `resolve_parsed_dependencies` takes locality from the source root of the target's
+        # address (its BUILD file's directory), which differs from the file's own source root when
+        # a nested source root sits between them.
+        address_locality: dict[Address, str] = {}
+        if python_infer.ambiguity_resolution == AmbiguityResolution.by_source_root:
+            spec_dirs = {PurePath(addr.spec_path) for (addr, _, _) in batched_units}
+            dir_roots = await get_source_roots(SourceRootsRequest((), spec_dirs))
+            address_locality = {
+                addr: str(dir_roots.path_to_root[PurePath(addr.spec_path)].path)
+                for (addr, _, _) in batched_units
+            }
+
+        # (importer_address, resolve, locality, imports) for every batched unit with imports.
+        file_imports: list[tuple[Address, str | None, str, ParsedPythonImports]] = [
+            (addr, resolve, address_locality.get(addr, ""), path_to_imports[fp])
             for (addr, resolve, fp) in batched_units
             if fp in path_to_imports
         ]
@@ -273,16 +309,25 @@ async def python_reverse_dependency_graph(
                 )
             )
 
-        for importer, resolve, locality, mods in file_imports:
-            for module in mods:
-                owners = mrl_owners.get((module, resolve, locality)) or mr_owners.get(
-                    (module, resolve)
-                )
-                if owners is None:
+        # Mirrors `_get_imports_info`: an import with no unambiguous owner is either ignorable
+        # (stdlib, weak, or listed in `ignored_unowned_imports`) or sends its importer per-target.
+        import_edges: list[tuple[Address, Address]] = []
+        for importer, resolve, locality, imports in file_imports:
+            for module, info in imports.items():
+                owners = mrl_owners.get((module, resolve, locality)) or mr_owners[(module, resolve)]
+                if owners.unambiguous:
+                    import_edges.extend((owner, importer) for owner in owners.unambiguous)
+                elif owners.ambiguous:
+                    fallback.add(importer)
+                elif module.split(".")[0] in DEFAULT_UNOWNED_DEPENDENCIES or info.weak:
                     continue
-                for owner in owners.unambiguous:
-                    if owner != importer:
-                        address_to_dependents[owner].add(importer)
+                elif _remove_ignored_imports(
+                    frozenset((module,)), python_infer.ignored_unowned_imports
+                ):
+                    fallback.add(importer)
+        for owner, importer in import_edges:
+            if importer not in fallback:
+                address_to_dependents[owner].add(importer)
 
     # ---- Batched `__init__.py` inference (resolve-aware), for the batched units. ----
     if python_infer.init_files is not InitFilesInference.never:
@@ -297,6 +342,8 @@ async def python_reverse_dependency_graph(
         else:
             init_paths = set(init_candidates)
         for importer, importer_resolve, fp in batched_units:
+            if importer in fallback:
+                continue
             package = ""
             chain = [""]
             for component in os.path.dirname(fp).split(os.sep):
@@ -312,16 +359,10 @@ async def python_reverse_dependency_graph(
                         if owner_resolve == importer_resolve and owner_addr != importer:
                             address_to_dependents[owner_addr].add(importer)
 
-    return MaybeReverseDependencyGraph(
-        AddressToDependents(
-            FrozenDict(
-                {
-                    addr: FrozenOrderedSet(sorted(deps))
-                    for addr, deps in address_to_dependents.items()
-                }
-            )
-        )
+    await add_per_target_edges(
+        [*per_target_tgts, *(batched_tgts[addr] for addr in sorted(fallback))]
     )
+    return result()
 
 
 def rules():
