@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 
 import pytest
@@ -21,6 +22,7 @@ from pants.backend.python.target_types import (
 from pants.backend.visibility.rules import rules as visibility_rules
 from pants.core.target_types import ResourceTarget
 from pants.core.target_types import rules as core_target_types_rules
+from pants.engine.addresses import Address
 from pants.engine.internals.parametrize import Parametrize
 from pants.engine.internals.scheduler import ExecutionError
 from pants.engine.rules import rule
@@ -37,6 +39,7 @@ from pants.engine.target import (
 )
 from pants.engine.unions import UnionRule
 from pants.testutil.python_rule_runner import PythonRuleRunner
+from pants.util.frozendict import FrozenDict
 
 # Edges exercised below: import inference, `__init__.py` inference, explicit `dependencies=[...]`,
 # and target-generator -> generated-target edges.
@@ -510,3 +513,49 @@ def test_file_outside_source_roots_reports_the_same_error(rule_runner: PythonRul
                 transitive=False,
                 extra_global_args=args,
             )
+
+
+def _source_targets(names: list[str]) -> list[Target]:
+    return [
+        PythonSourceTarget({PythonSourceField.alias: "f.py"}, Address(f"pkg/{name}"))
+        for name in names
+    ]
+
+
+def _changed_chunks(
+    before: list[Target],
+    after: list[Target],
+    init_before: tuple[str, ...] = (),
+    init_after: tuple[str, ...] = (),
+) -> int:
+    """How many chunks of `after` are not chunks of `before`, so would run again under pantsd."""
+
+    def chunks(
+        targets: list[Target], init_paths: tuple[str, ...]
+    ) -> list[reverse_graph._BatchChunk]:
+        owners: FrozenDict[str, tuple[tuple[Address, str | None], ...]] = FrozenDict(
+            {p: ((Address(os.path.dirname(p)), None),) for p in init_paths}
+        )
+        return reverse_graph._split_into_chunks(targets, reverse_graph._InitFiles(owners))
+
+    before_chunks = set(chunks(before, init_before))
+    return sum(chunk not in before_chunks for chunk in chunks(after, init_after))
+
+
+def test_adding_or_removing_a_target_changes_few_chunks() -> None:
+    targets = _source_targets([f"d{i:05}" for i in range(20_000)])
+    chunks = reverse_graph._split_into_chunks(targets, reverse_graph._InitFiles(FrozenDict()))
+    assert [tgt for chunk in chunks for tgt in chunk.targets] == targets
+    assert len(chunks) > 5
+
+    # The new target sorts before every other one, so it shifts the position of all of them.
+    assert _changed_chunks(targets, _source_targets(["a_new"]) + targets) <= 2
+    assert _changed_chunks(targets, targets[1:]) <= 1
+    assert _changed_chunks(targets, targets[:10_000] + targets[10_001:]) <= 1
+
+
+def test_adding_an_init_file_changes_only_the_chunks_below_it() -> None:
+    targets = _source_targets([f"d{i:05}" for i in range(20_000)])
+    inits = ("pkg/__init__.py", "pkg/d00007/__init__.py")
+    assert _changed_chunks(targets, targets, inits[:1], inits) == 1
+    assert _changed_chunks(targets, targets, (), inits[:1]) > 5

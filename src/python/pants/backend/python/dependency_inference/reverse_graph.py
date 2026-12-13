@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import zlib
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -111,9 +112,11 @@ _REPRODUCED_INFERENCE = frozenset({InferPythonImportDependencies, InferInitDepen
 
 logger = logging.getLogger(__name__)
 
-# Targets per memoized chunk of the batched pass: large enough to amortize a parse call, small
+# Mean targets per memoized chunk of the batched pass: large enough to amortize a parse call, small
 # enough to spread the work across cores and to keep an edit's recomputation small.
 _CHUNK_SIZE = 1000
+# Bounds the rare run of targets without a chunk boundary.
+_MAX_CHUNK_SIZE = 4 * _CHUNK_SIZE
 
 # Inverts `glob.escape`, which target generation applies to each generated source path (#15381).
 _GLOB_ESCAPED_CHAR = re.compile(r"\[([*?\[])\]")
@@ -168,6 +171,58 @@ def _has_explicit_or_special_deps(tgt: Target) -> bool:
     return bool(tgt.get(Dependencies).value) or any(
         isinstance(f, SpecialCasedDependencies) for f in tgt.field_values.values()
     )
+
+
+def _package_init_files(directory: str) -> list[str]:
+    """The `__init__` files that `__init__.py` inference looks for, for a file in `directory`."""
+    parts = PurePath(directory).parts
+    packages = ["", *(os.path.join(*parts[: i + 1]) for i in range(len(parts)))]
+    return [
+        os.path.join(package, name)
+        for package in packages
+        for name in ("__init__.py", "__init__.pyi")
+    ]
+
+
+def _split_into_chunks(targets: Sequence[Target], init_files: _InitFiles) -> list[_BatchChunk]:
+    """Chunks whose memoization keys survive adding or removing an unrelated target or `__init__`.
+
+    A chunk ends after a target whose address hashes to a boundary, so a change moves only the
+    boundaries next to it, and each chunk carries only the `__init__` owners its own files can use.
+    """
+    ancestors_by_dir: dict[str, list[str]] = {}
+
+    def chunk_of(chunk_targets: list[Target]) -> _BatchChunk:
+        owners = init_files.owners
+        paths: set[str] = set()
+        if owners:
+            for tgt in chunk_targets:
+                source = _source_path(tgt) if tgt.has_field(PythonSourceField) else None
+                if not source:
+                    continue
+                directory = os.path.dirname(source[0])
+                if directory not in ancestors_by_dir:
+                    ancestors_by_dir[directory] = [
+                        p for p in _package_init_files(directory) if p in owners
+                    ]
+                paths.update(ancestors_by_dir[directory])
+        return _BatchChunk(
+            tuple(chunk_targets), _InitFiles(FrozenDict({p: owners[p] for p in sorted(paths)}))
+        )
+
+    chunks: list[_BatchChunk] = []
+    current: list[Target] = []
+    for tgt in targets:
+        current.append(tgt)
+        if (
+            zlib.crc32(tgt.address.spec.encode()) % _CHUNK_SIZE == 0
+            or len(current) >= _MAX_CHUNK_SIZE
+        ):
+            chunks.append(chunk_of(current))
+            current = []
+    if current:
+        chunks.append(chunk_of(current))
+    return chunks
 
 
 @rule
@@ -442,20 +497,13 @@ async def batch_reverse_graph_chunk(
         for importer, importer_resolve, fp in batched_units:
             if importer in fallback or importer not in infers_inits:
                 continue
-            package = ""
-            chain = [""]
-            for component in os.path.dirname(fp).split(os.sep):
-                package = os.path.join(package, component) if package else component
-                chain.append(package)
-            for pkg in chain:
-                for name in ("__init__.py", "__init__.pyi"):
-                    init_path = os.path.join(pkg, name) if pkg else name
-                    if init_path == fp:
-                        continue
-                    # `infer_python_init_dependencies` only adds init owners in the same resolve.
-                    for owner_addr, owner_resolve in init_owners.get(init_path, ()):
-                        if owner_resolve == importer_resolve and owner_addr != importer:
-                            batched_dependencies[importer].add(owner_addr)
+            for init_path in _package_init_files(os.path.dirname(fp)):
+                if init_path == fp:
+                    continue
+                # `infer_python_init_dependencies` only adds init owners in the same resolve.
+                for owner_addr, owner_resolve in init_owners.get(init_path, ()):
+                    if owner_resolve == importer_resolve and owner_addr != importer:
+                        batched_dependencies[importer].add(owner_addr)
 
     validated = [
         *(
@@ -505,15 +553,13 @@ async def python_reverse_dependency_graph(
     if python_infer.assets:
         return MaybeReverseDependencyGraph(None)
 
-    # Fixed slices of the target list, each its own memoized node, so that after an edit only the
-    # chunks whose sources changed run again.
+    # Each chunk is its own memoized node, so that after an edit only the chunks whose sources
+    # changed run again.
     init_files = await find_batchable_init_files(**implicitly())
     targets = tuple(all_targets)
     chunks = await concurrently(
-        batch_reverse_graph_chunk(
-            _BatchChunk(targets[i : i + _CHUNK_SIZE], init_files), **implicitly()
-        )
-        for i in range(0, len(targets), _CHUNK_SIZE)
+        batch_reverse_graph_chunk(chunk, **implicitly())
+        for chunk in _split_into_chunks(targets, init_files)
     )
 
     python_sources = sum(c.python_sources for c in chunks)
