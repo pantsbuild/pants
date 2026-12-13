@@ -303,6 +303,7 @@ async def batch_reverse_graph_chunk(
         for root in roots
     )
     snapshots = await concurrently(digest_to_snapshot(d) for d in digests)
+    snapshot_by_root = dict(zip(roots, snapshots))
     # A source field can name a file that does not exist; per-target resolution then raises when
     # it hydrates the sources.
     existing_files = {f for snapshot in snapshots for f in snapshot.files}
@@ -312,20 +313,45 @@ async def batch_reverse_graph_chunk(
         unit for unit in batched_units if unit[0] in infers_imports and unit[0] not in fallback
     ]
     if python_infer.imports and import_units:
+        # Parse only the files import inference applies to: per-target resolution never reads the
+        # others, which need not even be valid UTF-8.
+        import_paths = {fp for (_, _, fp) in import_units}
+        root_to_import_paths = {
+            root: [p for p in root_to_paths[root] if p in import_paths] for root in roots
+        }
+        roots_to_snapshot = [
+            root
+            for root in roots
+            if root_to_import_paths[root] and root_to_import_paths[root] != root_to_paths[root]
+        ]
+        import_digests = await concurrently(
+            path_globs_to_digest(PathGlobs(tuple(source_glob[p] for p in root_to_import_paths[r])))
+            for r in roots_to_snapshot
+        )
+        import_snapshots = dict(
+            zip(
+                roots_to_snapshot,
+                await concurrently(digest_to_snapshot(d) for d in import_digests),
+            )
+        )
+        parse_roots = [root for root in roots if root_to_import_paths[root]]
         parses = await concurrently(
             parse_python_dependencies(
-                ParsePythonDependenciesRequest(SourceFiles(snapshot, ())), **implicitly()
+                ParsePythonDependenciesRequest(
+                    SourceFiles(import_snapshots.get(root, snapshot_by_root[root]), ())
+                ),
+                **implicitly(),
             )
-            for snapshot in snapshots
+            for root in parse_roots
         )
 
         # file_path -> parsed imports (the same for every parametrization of the file).
         path_to_imports: dict[str, ParsedPythonImports] = {}
         parsed_paths: set[str] = set()
-        for root, parsed in zip(roots, parses):
+        for root, parsed in zip(parse_roots, parses):
             stripped_to_path = {
                 (path if root == "." else path[len(root) + 1 :]): path
-                for path in root_to_paths[root]
+                for path in root_to_import_paths[root]
             }
             for stripped, file_deps in parsed.path_to_deps.items():
                 full_path = stripped_to_path.get(stripped)

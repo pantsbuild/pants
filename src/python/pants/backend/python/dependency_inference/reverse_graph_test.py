@@ -476,3 +476,17 @@ def test_validation_runs_for_targets_without_edges() -> None:
         with pytest.raises(ExecutionError, match="is forbidden"):
             _dependents(rule_runner, "pkg/a.py", batched=batched, transitive=False)
 
+
+def test_files_without_import_inference_are_not_parsed(rule_runner: PythonRuleRunner) -> None:
+    """Per-target resolution never reads a source that import inference does not apply to."""
+    rule_runner.write_files(
+        {
+            "pkg/__init__.py": "",
+            "pkg/a.py": "X = 1\n",
+            "pkg/BUILD": "python_sources()",
+            "scripts/s.py": "name = '\xe9'\n".encode("latin-1"),
+            "scripts/BUILD": 'script_without_constraints(name="s", source="s.py")',
+        }
+    )
+    _assert_equivalent(rule_runner, ["pkg/a.py"])
+
