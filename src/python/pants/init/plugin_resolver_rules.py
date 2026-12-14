@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import shlex
 import sys
+import sysconfig
 from dataclasses import dataclass
 from textwrap import dedent  # noqa: PNT20
 
@@ -46,6 +47,9 @@ class UvPluginsRequest:
     requirements: tuple[str, ...]
     constraints: tuple[str, ...]
     python: PythonExecutable
+    # The fingerprint of `python` is only its version, which a free-threaded build, or one for
+    # another libc or architecture, shares with an interpreter that cannot load its wheels.
+    python_abi: str
     force: bool
 
 
@@ -55,8 +59,68 @@ _UV_PLUGINS_CACHE_DIR = f".cache/{_UV_PLUGINS_CACHE_NAME}"
 
 def _index_urls(indexes: tuple[str, ...]) -> tuple[str, ...]:
     # A named index is `explicit` in uv, which only uses it for packages pinned to it by name.
-    # Plugins have no such pins, so the names are dropped to search every index, as Pex does.
+    # Plugins have no such pins, so the names are dropped to keep every index in the search.
     return tuple(index.partition("=")[2] or index for index in indexes)
+
+
+def _venv_key(python_fingerprint: str, python_abi: str, input_fingerprint: str) -> str:
+    # Everything that decides what lands in the venv, and nothing from the environment: an
+    # inherited PATH differs between the machine that warmed this cache and the job reading it.
+    entropy = hashlib.sha256()
+    for part in (python_fingerprint, python_abi, input_fingerprint, "UV_NO_INSTALLER_METADATA"):
+        entropy.update(part.encode())
+        entropy.update(b"\0")
+    return entropy.hexdigest()
+
+
+def _uv_plugins_script(
+    *,
+    venv_key: str,
+    uv_args: tuple[str, ...],
+    python: str,
+    realpath: str,
+    rm: str,
+    ln: str,
+    flock: str | None,
+    pants_lock: str,
+    force: bool,
+) -> str:
+    uv = shlex.join(uv_args)
+    flock = shlex.quote(flock or "/flock/not/found")
+    pants_lock = shlex.quote(pants_lock)
+    force_flag = "1" if force else ""
+    # Same publication scheme as `create_venv_repository_from_uv_lockfile`: build the venv under
+    # a lock, then expose it through an atomic symlink, so a reader never sees a half-built one.
+    # A venv whose base interpreter has since been deleted counts as missing and is rebuilt.
+    return dedent(
+        f"""\
+        set -eu
+        cache_root="$({shlex.quote(realpath)} {_UV_PLUGINS_CACHE_DIR})"
+        [ -n "${{cache_root}}" ] || exit 1
+        link="${{cache_root}}/{venv_key}"
+        venv="${{link}}.venv"
+        if [ -n "{force_flag}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
+            (
+            if [ -x {flock} ]; then
+                {flock} 200
+            elif [ -x {pants_lock} ]; then
+                {pants_lock} 200
+            else
+                echo "ERROR: No flock or pants_lock binary found to resolve plugins with uv." >&2
+                exit 1
+            fi
+            if [ -n "{force_flag}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
+                {shlex.quote(rm)} -rf "${{link}}" "${{venv}}"
+                {uv} venv --quiet --no-progress --python {shlex.quote(python)} "${{venv}}"
+                {uv} pip install --quiet --no-progress --python "${{venv}}/bin/python" \\
+                    -r requirements.txt -c constraints.txt
+                {shlex.quote(ln)} -s "${{venv}}" "${{link}}"
+            fi
+            ) 200>"${{venv}}.lock"
+        fi
+        exec "${{link}}/bin/python" -c {shlex.quote(_PRINT_SITE_PACKAGES)}
+        """
+    )
 
 
 @rule
@@ -87,52 +151,18 @@ async def resolve_plugins_with_uv(
     )
     input_digest = await merge_digests(MergeDigests((downloaded_uv.digest, config_digest)))
 
-    # Everything that decides what lands in the venv, and nothing from the environment: an
-    # inherited PATH differs between the machine that warmed this cache and the job reading it.
-    entropy = hashlib.sha256()
-    for part in (request.python.fingerprint, input_digest.fingerprint, "UV_NO_INSTALLER_METADATA"):
-        entropy.update(part.encode())
-        entropy.update(b"\0")
-
-    uv = shlex.join(downloaded_uv.args())
-    flock = (
-        maybe_flock_binary.flock_binary.path
-        if maybe_flock_binary.flock_binary
-        else "/flock/not/found"
-    )
-    pants_lock = pants_lock_bin()
-    force = "1" if request.force else ""
-    # Same publication scheme as `create_venv_repository_from_uv_lockfile`: build the venv under
-    # a lock, then expose it through an atomic symlink, so a reader never sees a half-built one.
-    # A venv whose base interpreter has since been deleted counts as missing and is rebuilt.
-    script = dedent(
-        f"""\
-        set -eu
-        cache_root="$({realpath_binary.path} {_UV_PLUGINS_CACHE_DIR})"
-        [ -n "${{cache_root}}" ] || exit 1
-        link="${{cache_root}}/{entropy.hexdigest()}"
-        venv="${{link}}.venv"
-        if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
-            (
-            if [ -x "{flock}" ]; then
-                {flock} 200
-            elif [ -x "{pants_lock}" ]; then
-                {pants_lock} 200
-            else
-                echo "ERROR: No flock or pants_lock binary found to resolve plugins with uv." >&2
-                exit 1
-            fi
-            if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
-                {rm_binary.path} -rf "${{link}}" "${{venv}}"
-                {uv} venv --quiet --no-progress --python {shlex.quote(request.python.path)} "${{venv}}"
-                {uv} pip install --quiet --no-progress --python "${{venv}}/bin/python" \\
-                    -r requirements.txt -c constraints.txt
-                {ln_binary.path} -s "${{venv}}" "${{link}}"
-            fi
-            ) 200>"${{venv}}.lock"
-        fi
-        exec "${{link}}/bin/python" -c {shlex.quote(_PRINT_SITE_PACKAGES)}
-        """
+    script = _uv_plugins_script(
+        venv_key=_venv_key(
+            request.python.fingerprint, request.python_abi, input_digest.fingerprint
+        ),
+        uv_args=downloaded_uv.args(),
+        python=request.python.path,
+        realpath=realpath_binary.path,
+        rm=rm_binary.path,
+        ln=ln_binary.path,
+        flock=maybe_flock_binary.flock_binary.path if maybe_flock_binary.flock_binary else None,
+        pants_lock=pants_lock_bin(),
+        force=request.force,
     )
 
     result = await execute_process_or_raise(
@@ -198,6 +228,7 @@ async def resolve_plugins(
                     requirements=tuple(req_strings),
                     constraints=tuple(str(constraint) for constraint in request.constraints),
                     python=python,
+                    python_abi=sysconfig.get_config_var("EXT_SUFFIX") or "",
                     force=global_options.plugins_force_resolve,
                 ),
                 **implicitly(),
