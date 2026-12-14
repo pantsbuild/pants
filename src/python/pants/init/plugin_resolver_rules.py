@@ -226,7 +226,7 @@ async def resolve_plugins(
             return await resolve_plugins_with_uv(
                 UvPluginsRequest(
                     requirements=tuple(req_strings),
-                    constraints=tuple(str(constraint) for constraint in request.constraints),
+                    constraints=request.constraints,
                     python=python,
                     python_abi=sysconfig.get_config_var("EXT_SUFFIX") or "",
                     force=global_options.plugins_force_resolve,
