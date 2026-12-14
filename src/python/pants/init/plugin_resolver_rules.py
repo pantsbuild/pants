@@ -104,6 +104,7 @@ async def resolve_plugins_with_uv(
     force = "1" if request.force else ""
     # Same publication scheme as `create_venv_repository_from_uv_lockfile`: build the venv under
     # a lock, then expose it through an atomic symlink, so a reader never sees a half-built one.
+    # A venv whose base interpreter has since been deleted counts as missing and is rebuilt.
     script = dedent(
         f"""\
         set -eu
@@ -111,7 +112,7 @@ async def resolve_plugins_with_uv(
         [ -n "${{cache_root}}" ] || exit 1
         link="${{cache_root}}/{entropy.hexdigest()}"
         venv="${{link}}.venv"
-        if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -e "${{link}}" ]; then
+        if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
             (
             if [ -x "{flock}" ]; then
                 {flock} 200
@@ -121,7 +122,7 @@ async def resolve_plugins_with_uv(
                 echo "ERROR: No flock or pants_lock binary found to resolve plugins with uv." >&2
                 exit 1
             fi
-            if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -e "${{link}}" ]; then
+            if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
                 {rm_binary.path} -rf "${{link}}" "${{venv}}"
                 {uv} venv --quiet --no-progress --python {shlex.quote(request.python.path)} "${{venv}}"
                 {uv} pip install --quiet --no-progress --python "${{venv}}/bin/python" \\
