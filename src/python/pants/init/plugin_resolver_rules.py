@@ -3,18 +3,166 @@
 
 from __future__ import annotations
 
+import hashlib
+import shlex
 import sys
+from dataclasses import dataclass
+from textwrap import dedent  # noqa: PNT20
 
+from pants.backend.python.subsystems.repos import PythonRepos
+from pants.backend.python.subsystems.uv import DownloadedUv
 from pants.backend.python.util_rules.interpreter_constraints import InterpreterConstraints
 from pants.backend.python.util_rules.pex import PexRequest, VenvPexProcess, create_venv_pex
 from pants.backend.python.util_rules.pex_environment import PythonExecutable
-from pants.backend.python.util_rules.pex_requirements import PexRequirements
+from pants.backend.python.util_rules.pex_requirements import (
+    PexRequirements,
+    generate_uv_index_config,
+)
+from pants.backend.python.util_rules.uv import UvEnvironment
+from pants.core.util_rules.system_binaries import (
+    BashBinary,
+    LnBinary,
+    MaybeFlockBinary,
+    RealpathBinary,
+    RmBinary,
+)
 from pants.engine.environment import EnvironmentName
-from pants.engine.process import ProcessCacheScope, execute_process_or_raise
+from pants.engine.fs import CreateDigest, FileContent, MergeDigests
+from pants.engine.intrinsics import create_digest, merge_digests
+from pants.engine.pants_lock import pants_lock_bin
+from pants.engine.process import Process, ProcessCacheScope, execute_process_or_raise
 from pants.engine.rules import QueryRule, collect_rules, implicitly, rule
 from pants.init.plugin_resolver import PluginsRequest, ResolvedPluginDistributions
+from pants.option.bootstrap_options import PluginsResolverTool
 from pants.option.global_options import GlobalOptions
+from pants.util.frozendict import FrozenDict
 from pants.util.logging import LogLevel
+
+_PRINT_SITE_PACKAGES = "import os, site; print(os.linesep.join(site.getsitepackages()))"
+
+
+@dataclass(frozen=True)
+class UvPluginsRequest:
+    requirements: tuple[str, ...]
+    constraints: tuple[str, ...]
+    python: PythonExecutable
+    force: bool
+
+
+_UV_PLUGINS_CACHE_NAME = "pants_plugins"
+_UV_PLUGINS_CACHE_DIR = f".cache/{_UV_PLUGINS_CACHE_NAME}"
+
+
+def _index_urls(indexes: tuple[str, ...]) -> tuple[str, ...]:
+    # A named index is `explicit` in uv, which only uses it for packages pinned to it by name.
+    # Plugins have no such pins, so the names are dropped to search every index, as Pex does.
+    return tuple(index.partition("=")[2] or index for index in indexes)
+
+
+@rule
+async def resolve_plugins_with_uv(
+    request: UvPluginsRequest,
+    downloaded_uv: DownloadedUv,
+    uv_env: UvEnvironment,
+    python_repos: PythonRepos,
+    bash: BashBinary,
+    ln_binary: LnBinary,
+    realpath_binary: RealpathBinary,
+    rm_binary: RmBinary,
+    maybe_flock_binary: MaybeFlockBinary,
+) -> ResolvedPluginDistributions:
+    index_config = "\n".join(
+        generate_uv_index_config(
+            _index_urls(python_repos.indexes), python_repos.find_links, "index"
+        )
+    )
+    config_digest = await create_digest(
+        CreateDigest(
+            (
+                FileContent("uv.toml", index_config.encode()),
+                FileContent("requirements.txt", "\n".join(request.requirements).encode()),
+                FileContent("constraints.txt", "\n".join(request.constraints).encode()),
+            )
+        )
+    )
+    input_digest = await merge_digests(MergeDigests((downloaded_uv.digest, config_digest)))
+
+    # Everything that decides what lands in the venv, and nothing from the environment: an
+    # inherited PATH differs between the machine that warmed this cache and the job reading it.
+    entropy = hashlib.sha256()
+    for part in (request.python.fingerprint, input_digest.fingerprint, "UV_NO_INSTALLER_METADATA"):
+        entropy.update(part.encode())
+        entropy.update(b"\0")
+
+    uv = shlex.join(downloaded_uv.args())
+    flock = (
+        maybe_flock_binary.flock_binary.path
+        if maybe_flock_binary.flock_binary
+        else "/flock/not/found"
+    )
+    pants_lock = pants_lock_bin()
+    force = "1" if request.force else ""
+    # Same publication scheme as `create_venv_repository_from_uv_lockfile`: build the venv under
+    # a lock, then expose it through an atomic symlink, so a reader never sees a half-built one.
+    script = dedent(
+        f"""\
+        set -eu
+        cache_root="$({realpath_binary.path} {_UV_PLUGINS_CACHE_DIR})"
+        [ -n "${{cache_root}}" ] || exit 1
+        link="${{cache_root}}/{entropy.hexdigest()}"
+        venv="${{link}}.venv"
+        if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -e "${{link}}" ]; then
+            (
+            if [ -x "{flock}" ]; then
+                {flock} 200
+            elif [ -x "{pants_lock}" ]; then
+                {pants_lock} 200
+            else
+                echo "ERROR: No flock or pants_lock binary found to resolve plugins with uv." >&2
+                exit 1
+            fi
+            if [ -n "{force}" ] || [ ! -L "${{link}}" ] || [ ! -e "${{link}}" ]; then
+                {rm_binary.path} -rf "${{link}}" "${{venv}}"
+                {uv} venv --quiet --no-progress --python {shlex.quote(request.python.path)} "${{venv}}"
+                {uv} pip install --quiet --no-progress --python "${{venv}}/bin/python" \\
+                    -r requirements.txt -c constraints.txt
+                {ln_binary.path} -s "${{venv}}" "${{link}}"
+            fi
+            ) 200>"${{venv}}.lock"
+        fi
+        exec "${{link}}/bin/python" -c {shlex.quote(_PRINT_SITE_PACKAGES)}
+        """
+    )
+
+    result = await execute_process_or_raise(
+        **implicitly(
+            Process(
+                argv=(bash.path, "-c", script),
+                input_digest=input_digest,
+                description=f"Resolving plugins with uv: {', '.join(request.requirements)}",
+                env=FrozenDict(
+                    {
+                        **uv_env.env,
+                        "UV_NO_INSTALLER_METADATA": "1",
+                        "UV_PYTHON_DOWNLOADS": "never",
+                    }
+                ),
+                append_only_caches={
+                    **downloaded_uv.append_only_caches(),
+                    _UV_PLUGINS_CACHE_NAME: _UV_PLUGINS_CACHE_DIR,
+                },
+                level=LogLevel.DEBUG,
+                # The result is a path into the named caches, which the process cache cannot
+                # vouch for across restarts; the venv path itself is the durable cache.
+                cache_scope=(
+                    ProcessCacheScope.PER_SESSION
+                    if request.force
+                    else ProcessCacheScope.PER_RESTART_SUCCESSFUL
+                ),
+            )
+        )
+    )
+    return ResolvedPluginDistributions(result.stdout.decode().strip().split("\n"))
 
 
 @rule
@@ -43,6 +191,16 @@ async def resolve_plugins(
         python = PythonExecutable.fingerprinted(
             sys.executable, ".".join(map(str, sys.version_info[:3])).encode("utf8")
         )
+        if global_options.plugins_resolver == PluginsResolverTool.uv:
+            return await resolve_plugins_with_uv(
+                UvPluginsRequest(
+                    requirements=tuple(req_strings),
+                    constraints=tuple(str(constraint) for constraint in request.constraints),
+                    python=python,
+                    force=global_options.plugins_force_resolve,
+                ),
+                **implicitly(),
+            )
 
     plugins_pex = await create_venv_pex(
         **implicitly(
@@ -70,7 +228,7 @@ async def resolve_plugins(
         **implicitly(
             VenvPexProcess(
                 plugins_pex,
-                argv=("-c", "import os, site; print(os.linesep.join(site.getsitepackages()))"),
+                argv=("-c", _PRINT_SITE_PACKAGES),
                 description="Extracting plugin locations",
                 level=LogLevel.DEBUG,
                 cache_scope=cache_scope,

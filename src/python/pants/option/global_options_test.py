@@ -166,6 +166,7 @@ def test_plugins_is_daemon_fingerprinted() -> None:
         )
     }
     assert "plugins" in daemon_fingerprinted
+    assert "plugins_resolver" in daemon_fingerprinted
 
 
 def test_local_store_sizing_options_are_daemon_fingerprinted() -> None:
