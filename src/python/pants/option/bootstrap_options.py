@@ -858,6 +858,11 @@ class BootstrapOptions:
             derived from the plugin requirements, the constraints of the Pants distribution, the
             `[python-repos]` indexes and find-links, the interpreter and the uv binary. A run that
             finds that virtualenv already in place loads it without contacting an index.
+
+            With more than one index, uv takes each package only from the first index that has
+            it, where Pex picks the best version across all of them. Find-links locations come
+            first, then `[python-repos].indexes` in order.
+
             Only applies when plugins are resolved for the interpreter running Pants; otherwise
             Pex is used.
             """
