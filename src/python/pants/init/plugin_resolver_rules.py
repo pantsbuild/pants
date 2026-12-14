@@ -152,7 +152,7 @@ async def resolve_plugins_with_uv(
                     **downloaded_uv.append_only_caches(),
                     _UV_PLUGINS_CACHE_NAME: _UV_PLUGINS_CACHE_DIR,
                 },
-                level=LogLevel.DEBUG,
+                level=LogLevel.INFO,
                 # The result is a path into the named caches, which the process cache cannot
                 # vouch for across restarts; the venv path itself is the durable cache.
                 cache_scope=(
