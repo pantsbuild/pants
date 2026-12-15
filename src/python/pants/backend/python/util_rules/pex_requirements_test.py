@@ -18,8 +18,10 @@ from pants.backend.python.util_rules.pex_requirements import (
     ResolveConfig,
     ResolvePexConstraintsFile,
     _pex_lockfile_requirement_count,
+    generate_uv_index_config,
     get_metadata,
     is_probably_pex_json_lockfile,
+    split_index_name,
     strip_comments_from_pex_json_lockfile,
     validate_metadata,
 )
@@ -546,6 +548,41 @@ def test_uv_config_indexes():
     assert indexes[0]["url"] == "https://findlinks.example.com/index"
     assert indexes[0]["format"] == "flat"
     assert indexes[0]["default"] is True
+
+
+@pytest.mark.parametrize(
+    "index, expected",
+    [
+        ("https://example.com/simple", ("", "https://example.com/simple")),
+        ("internal=https://example.com/simple", ("internal", "https://example.com/simple")),
+        ("https://example.com/simple?token=a=b", ("", "https://example.com/simple?token=a=b")),
+        (
+            "internal=https://example.com/simple?token=a",
+            ("internal", "https://example.com/simple?token=a"),
+        ),
+        ("file:///wheels", ("", "file:///wheels")),
+        ("name=", ("", "name=")),
+    ],
+)
+def test_split_index_name(index: str, expected: tuple[str, str]) -> None:
+    assert split_index_name(index) == expected
+
+
+def test_uv_config_named_indexes_not_explicit() -> None:
+    parsed = tomllib.loads(
+        "\n".join(
+            generate_uv_index_config(
+                ["internal=https://example.com/simple?token=a=b"],
+                ['https://example.com/"links"'],
+                "index",
+                explicit_named=False,
+            )
+        )
+    )
+    assert parsed["index"] == [
+        {"url": 'https://example.com/"links"', "format": "flat"},
+        {"url": "https://example.com/simple?token=a=b", "name": "internal", "default": True},
+    ]
 
 
 def test_uv_config_sources():

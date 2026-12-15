@@ -15,16 +15,9 @@ import pytest
 from pants.engine.pants_lock import pants_lock_bin
 from pants.init.plugin_resolver_rules import (
     _UV_PLUGINS_CACHE_DIR,
-    _index_urls,
     _uv_plugins_script,
     _venv_key,
 )
-
-
-def test_index_urls_drops_names() -> None:
-    assert _index_urls(
-        ("https://pypi.org/simple/", "internal=https://example.com/simple/", "file:///wheels")
-    ) == ("https://pypi.org/simple/", "https://example.com/simple/", "file:///wheels")
 
 
 def test_venv_key_separates_interpreter_abis() -> None:
@@ -41,8 +34,11 @@ class ScriptHarness:
     # Every tool lives under a directory with a space in its name, as a home directory can have.
     tools: Path
     uv_log: Path
+    pip_args_log: Path
 
-    def run(self, python: Path, *, force: bool = False) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, python: Path, *, force: bool = False, cert: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
         def tool(name: str) -> str:
             found = shutil.which(name)
             assert found is not None
@@ -57,10 +53,10 @@ class ScriptHarness:
             python=str(python),
             realpath=tool("realpath"),
             rm=tool("rm"),
-            ln=tool("ln"),
             flock=None,
             pants_lock=str(self.tools / "pants_lock"),
             force=force,
+            cert=cert,
         )
         return subprocess.run(
             ["bash", "-c", script], cwd=self.sandbox, capture_output=True, text=True
@@ -68,6 +64,9 @@ class ScriptHarness:
 
     def uv_calls(self) -> list[str]:
         return self.uv_log.read_text().splitlines() if self.uv_log.exists() else []
+
+    def generations(self) -> list[Path]:
+        return sorted((self.sandbox / _UV_PLUGINS_CACHE_DIR).glob("key.*.venv"))
 
     def interpreter(self, name: str) -> Path:
         python = self.sandbox / name / "python"
@@ -84,6 +83,7 @@ def harness(tmp_path: Path) -> ScriptHarness:
     tools.mkdir()
     shutil.copy(pants_lock_bin(), tools / "pants_lock")
     uv_log = tmp_path / "uv.log"
+    pip_args_log = tmp_path / "pip-args.log"
     # Stands in for uv: `venv` links the requested interpreter in, `pip install` can be made to
     # fail, and every call is recorded.
     uv = tools / "uv"
@@ -104,12 +104,14 @@ def harness(tmp_path: Path) -> ScriptHarness:
             elif [ -e "{tmp_path}/fail-install" ]; then
                 echo "No solution found" >&2
                 exit 1
+            else
+                echo "$@" > "{pip_args_log}"
             fi
             """
         )
     )
     uv.chmod(0o755)
-    return ScriptHarness(sandbox, tools, uv_log)
+    return ScriptHarness(sandbox, tools, uv_log, pip_args_log)
 
 
 def test_uv_plugins_script_builds_once_then_reuses(harness: ScriptHarness) -> None:
@@ -161,3 +163,34 @@ def test_uv_plugins_script_does_not_publish_a_failed_install(harness: ScriptHarn
     retried = harness.run(python)
     assert retried.returncode == 0, retried.stderr
     assert harness.uv_calls() == ["venv", "pip", "venv", "pip"]
+
+
+def test_uv_plugins_script_failed_force_keeps_the_published_venv(harness: ScriptHarness) -> None:
+    python = harness.interpreter("py")
+    first = harness.run(python)
+    assert first.returncode == 0, first.stderr
+    (harness.sandbox.parent / "fail-install").touch()
+
+    forced = harness.run(python, force=True)
+    assert forced.returncode != 0
+    (harness.sandbox.parent / "fail-install").unlink()
+    after = harness.run(python)
+    assert after.returncode == 0, after.stderr
+    assert after.stdout == first.stdout
+    assert harness.uv_calls() == ["venv", "pip", "venv", "pip"]
+
+
+def test_uv_plugins_script_force_keeps_only_the_published_generation(
+    harness: ScriptHarness,
+) -> None:
+    python = harness.interpreter("py")
+    assert harness.run(python).returncode == 0
+    assert harness.run(python, force=True).returncode == 0
+    link = harness.sandbox / _UV_PLUGINS_CACHE_DIR / "key"
+    assert harness.generations() == [link.resolve()]
+
+
+def test_uv_plugins_script_passes_the_ca_bundle(harness: ScriptHarness) -> None:
+    python = harness.interpreter("py")
+    assert harness.run(python, cert="certs/ca.pem").returncode == 0
+    assert "--cert certs/ca.pem" in harness.pip_args_log.read_text()

@@ -22,7 +22,6 @@ from pants.backend.python.util_rules.pex_requirements import (
 from pants.backend.python.util_rules.uv import UvEnvironment
 from pants.core.util_rules.system_binaries import (
     BashBinary,
-    LnBinary,
     MaybeFlockBinary,
     RealpathBinary,
     RmBinary,
@@ -35,7 +34,7 @@ from pants.engine.process import Process, ProcessCacheScope, execute_process_or_
 from pants.engine.rules import QueryRule, collect_rules, implicitly, rule
 from pants.init.plugin_resolver import PluginsRequest, ResolvedPluginDistributions
 from pants.option.bootstrap_options import PluginsResolverTool
-from pants.option.global_options import GlobalOptions
+from pants.option.global_options import GlobalOptions, ca_certs_path_to_file_content
 from pants.util.frozendict import FrozenDict
 from pants.util.logging import LogLevel
 
@@ -57,10 +56,24 @@ _UV_PLUGINS_CACHE_NAME = "pants_plugins"
 _UV_PLUGINS_CACHE_DIR = f".cache/{_UV_PLUGINS_CACHE_NAME}"
 
 
-def _index_urls(indexes: tuple[str, ...]) -> tuple[str, ...]:
-    # A named index is `explicit` in uv, which only uses it for packages pinned to it by name.
-    # Plugins have no such pins, so the names are dropped to keep every index in the search.
-    return tuple(index.partition("=")[2] or index for index in indexes)
+_UV_PLUGINS_CERTS_DIR = "certs"
+
+# Swaps the link in one rename, so a reader sees the old venv or the new one and never neither, then
+# deletes every other generation. Running processes reach the venv through the link, which
+# `site.addsitedir` does not resolve, so none of them is still using an old generation.
+_PUBLISH_GENERATION = dedent(
+    """\
+    import os, shutil, sys
+    generation, link = sys.argv[1:]
+    os.symlink(generation, f"{generation}.link")
+    os.replace(f"{generation}.link", link)
+    cache_root, prefix = os.path.split(link)
+    for name in os.listdir(cache_root):
+        path = os.path.join(cache_root, name)
+        if name.startswith(f"{prefix}.") and name.endswith(".venv") and path != generation:
+            shutil.rmtree(path, ignore_errors=True)
+    """
+)
 
 
 def _venv_key(python_fingerprint: str, python_abi: str, input_fingerprint: str) -> str:
@@ -80,17 +93,18 @@ def _uv_plugins_script(
     python: str,
     realpath: str,
     rm: str,
-    ln: str,
     flock: str | None,
     pants_lock: str,
     force: bool,
+    cert: str | None = None,
 ) -> str:
     uv = shlex.join(uv_args)
     flock = shlex.quote(flock or "/flock/not/found")
     pants_lock = shlex.quote(pants_lock)
     force_flag = "1" if force else ""
-    # Same publication scheme as `create_venv_repository_from_uv_lockfile`: build the venv under
-    # a lock, then expose it through an atomic symlink, so a reader never sees a half-built one.
+    cert_args = f" --cert {shlex.quote(cert)}" if cert else ""
+    # Each build goes into a fresh generation under a lock and is published by swapping the link,
+    # so a reader never sees a half-built venv, and a failed rebuild leaves the old one in place.
     # A venv whose base interpreter has since been deleted counts as missing and is rebuilt.
     return dedent(
         f"""\
@@ -98,7 +112,6 @@ def _uv_plugins_script(
         cache_root="$({shlex.quote(realpath)} {_UV_PLUGINS_CACHE_DIR})"
         [ -n "${{cache_root}}" ] || exit 1
         link="${{cache_root}}/{venv_key}"
-        venv="${{link}}.venv"
         if [ -n "{force_flag}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
             (
             if [ -x {flock} ]; then
@@ -110,13 +123,15 @@ def _uv_plugins_script(
                 exit 1
             fi
             if [ -n "{force_flag}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
-                {shlex.quote(rm)} -rf "${{link}}" "${{venv}}"
-                {uv} venv --quiet --no-progress --python {shlex.quote(python)} "${{venv}}"
-                {uv} pip install --quiet --no-progress --python "${{venv}}/bin/python" \\
-                    -r requirements.txt -c constraints.txt
-                {shlex.quote(ln)} -s "${{venv}}" "${{link}}"
+                generation="${{link}}.$$.venv"
+                {shlex.quote(rm)} -rf "${{generation}}" "${{generation}}.link"
+                {uv} venv --quiet --no-progress --python {shlex.quote(python)} "${{generation}}"
+                {uv} pip install --quiet --no-progress --python "${{generation}}/bin/python" \\
+                    -r requirements.txt -c constraints.txt{cert_args}
+                {shlex.quote(python)} -I -c {shlex.quote(_PUBLISH_GENERATION)} \\
+                    "${{generation}}" "${{link}}"
             fi
-            ) 200>"${{venv}}.lock"
+            ) 200>"${{link}}.lock"
         fi
         exec "${{link}}/bin/python" -c {shlex.quote(_PRINT_SITE_PACKAGES)}
         """
@@ -130,14 +145,16 @@ async def resolve_plugins_with_uv(
     uv_env: UvEnvironment,
     python_repos: PythonRepos,
     bash: BashBinary,
-    ln_binary: LnBinary,
     realpath_binary: RealpathBinary,
     rm_binary: RmBinary,
     maybe_flock_binary: MaybeFlockBinary,
+    global_options: GlobalOptions,
 ) -> ResolvedPluginDistributions:
+    # Plugins have no `sources` pinning them to an index, so a named index must stay in the
+    # search; its name is kept for uv's `UV_INDEX_<NAME>_USERNAME` credential lookup.
     index_config = "\n".join(
         generate_uv_index_config(
-            _index_urls(python_repos.indexes), python_repos.find_links, "index"
+            python_repos.indexes, python_repos.find_links, "index", explicit_named=False
         )
     )
     config_digest = await create_digest(
@@ -149,20 +166,28 @@ async def resolve_plugins_with_uv(
             )
         )
     )
-    input_digest = await merge_digests(MergeDigests((downloaded_uv.digest, config_digest)))
+    keyed_digest = await merge_digests(MergeDigests((downloaded_uv.digest, config_digest)))
+    input_digest = keyed_digest
+    cert: str | None = None
+    if global_options.ca_certs_path:
+        # Kept out of the venv key: which CA vouches for an index does not change what it serves.
+        ca_certs = ca_certs_path_to_file_content(global_options.ca_certs_path)
+        cert = f"{_UV_PLUGINS_CERTS_DIR}/{ca_certs.path}"
+        cert_digest = await create_digest(CreateDigest((FileContent(cert, ca_certs.content),)))
+        input_digest = await merge_digests(MergeDigests((keyed_digest, cert_digest)))
 
     script = _uv_plugins_script(
         venv_key=_venv_key(
-            request.python.fingerprint, request.python_abi, input_digest.fingerprint
+            request.python.fingerprint, request.python_abi, keyed_digest.fingerprint
         ),
         uv_args=downloaded_uv.args(),
         python=request.python.path,
         realpath=realpath_binary.path,
         rm=rm_binary.path,
-        ln=ln_binary.path,
         flock=maybe_flock_binary.flock_binary.path if maybe_flock_binary.flock_binary else None,
         pants_lock=pants_lock_bin(),
         force=request.force,
+        cert=cert,
     )
 
     result = await execute_process_or_raise(
