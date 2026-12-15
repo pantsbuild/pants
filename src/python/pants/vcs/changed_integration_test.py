@@ -10,30 +10,40 @@ from textwrap import dedent
 
 import pytest
 
-from pants.base.build_environment import get_buildroot
 from pants.testutil.pants_integration_test import PantsResult, run_pants_with_workdir
 from pants.util.contextutil import temporary_dir
 from pants.vcs.changed import DependentsOption
 
 
-def _run_git(command: list[str]) -> None:
+def _run_git(root: str, command: list[str]) -> None:
     subprocess.run(
-        ["git", *command], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ["git", *command],
+        cwd=root,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
+
+
+def _init_repo(root: str, project: dict[str, str]) -> None:
+    _run_git(root, ["init"])
+    _run_git(root, ["config", "user.email", "you@example.com"])
+    _run_git(root, ["config", "user.name", "Your Name"])
+    _run_git(root, ["config", "commit.gpgsign", "false"])
+    for fp, content in {"BUILDROOT": "", **project}.items():
+        create_file(root, fp, content)
+    _run_git(root, ["add", "."])
+    _run_git(root, ["commit", "-m", "blah"])
 
 
 @pytest.fixture
 def repo() -> Iterator[str]:
-    with temporary_dir(root_dir=get_buildroot()) as worktree:
-        _run_git(["init"])
-        _run_git(["config", "user.email", "you@example.com"])
-        _run_git(["config", "user.name", "Your Name"])
-        _run_git(["config", "commit.gpgsign", "false"])
-
+    # The project lives outside the caller's checkout so that running this module directly
+    # cannot touch the surrounding repository.
+    with temporary_dir() as root:
         project = {
             ".gitignore": dedent(
-                f"""\
-                {Path(worktree).relative_to(get_buildroot())}
+                """\
                 .pants.d/pids
                 __pycache__
                 .coverage.*  # For some reason, CI adds these files
@@ -63,35 +73,31 @@ def repo() -> Iterator[str]:
                 """
             ),
         }
-        for fp, content in project.items():
-            create_file(fp, content)
-
-        _run_git(["add", "."])
-        _run_git(["commit", "-m", "blah"])
-        yield worktree
+        _init_repo(root, project)
+        yield root
 
 
-def create_file(fp: str, content: str) -> None:
-    full_fp = Path(fp)
+def create_file(root: str, fp: str, content: str) -> None:
+    full_fp = Path(root, fp)
     full_fp.parent.mkdir(parents=True, exist_ok=True)
     full_fp.write_text(content)
 
 
-def append_to_file(fp: str, content: str) -> None:
-    with Path(fp).open("a") as f:
+def append_to_file(root: str, fp: str, content: str) -> None:
+    with Path(root, fp).open("a") as f:
         f.write(content)
 
 
-def delete_file(fp: str) -> None:
-    Path(fp).unlink()
+def delete_file(root: str, fp: str) -> None:
+    Path(root, fp).unlink()
 
 
-def reset_edits() -> None:
-    _run_git(["checkout", "--", "."])
+def reset_edits(root: str) -> None:
+    _run_git(root, ["checkout", "--", "."])
 
 
 def _run_pants_goal(
-    workdir: str,
+    root: str,
     goal: str,
     dependents: DependentsOption = DependentsOption.NONE,
     *,
@@ -105,7 +111,8 @@ def _run_pants_goal(
             f"--changed-dependents={dependents.value}",
             goal,
         ],
-        workdir=workdir,
+        workdir=str(Path(root, ".pants.d", "workdir")),
+        cwd=root,
         config={
             "GLOBAL": {"backend_packages": ["pants.backend.python", "pants.backend.shell"]},
             "python": {"interpreter_constraints": ["==3.14.*"]},
@@ -114,30 +121,65 @@ def _run_pants_goal(
 
 
 def assert_list_stdout(
-    workdir: str,
+    root: str,
     expected: list[str],
     dependents: DependentsOption = DependentsOption.NONE,
     *,
     extra_args: list[str] | None = None,
 ) -> None:
-    result = _run_pants_goal(workdir, "list", dependents=dependents, extra_args=extra_args)
+    result = _run_pants_goal(root, "list", dependents=dependents, extra_args=extra_args)
     result.assert_success()
     assert sorted(result.stdout.strip().splitlines()) == sorted(expected)
 
 
 def assert_count_loc(
-    workdir: str,
+    root: str,
     dependents: DependentsOption = DependentsOption.NONE,
     *,
     expected_num_files: int,
     extra_args: list[str] | None = None,
 ) -> None:
-    result = _run_pants_goal(workdir, "count-loc", dependents=dependents, extra_args=extra_args)
+    result = _run_pants_goal(root, "count-loc", dependents=dependents, extra_args=extra_args)
     result.assert_success()
     if expected_num_files:
         assert f"Total                        {expected_num_files}" in result.stdout
     else:
         assert not result.stdout
+
+
+def test_fixture_does_not_touch_surrounding_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression test for https://github.com/pantsbuild/pants/issues/23824."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    _init_repo(str(outer), {"sentinel.txt": "keep"})
+    (outer / "untracked.txt").write_text("keep")
+
+    def snapshot() -> tuple[str, ...]:
+        return tuple(
+            subprocess.run(
+                ["git", *cmd], cwd=outer, check=True, capture_output=True, text=True
+            ).stdout
+            for cmd in (
+                ["rev-parse", "HEAD"],
+                ["status", "--porcelain"],
+                ["config", "--local", "-l"],
+            )
+        )
+
+    before = snapshot()
+    monkeypatch.chdir(outer)
+    repo_fixture = repo.__wrapped__()  # type: ignore[attr-defined]
+    root = next(repo_fixture)
+    try:
+        assert not Path(root).resolve().is_relative_to(outer.resolve())
+        append_to_file(root, "standalone.sh", "# foo")
+        reset_edits(root)
+    finally:
+        list(repo_fixture)
+    assert snapshot() == before
+    assert (outer / "untracked.txt").read_text() == "keep"
 
 
 def test_no_changes(repo: str) -> None:
@@ -146,14 +188,14 @@ def test_no_changes(repo: str) -> None:
 
 
 def test_change_no_deps(repo: str) -> None:
-    append_to_file("standalone.sh", "# foo")
+    append_to_file(repo, "standalone.sh", "# foo")
     for dependents in DependentsOption:
         assert_list_stdout(repo, ["//:standalone"], dependents)
         assert_count_loc(repo, expected_num_files=1)
 
 
 def test_change_transitive_dep(repo: str) -> None:
-    append_to_file("transitive.sh", "# foo")
+    append_to_file(repo, "transitive.sh", "# foo")
     assert_list_stdout(repo, ["//transitive.sh:lib"])
     assert_count_loc(repo, expected_num_files=1)
 
@@ -172,11 +214,11 @@ def test_unowned_file(repo: str) -> None:
 
     If a file was removed, the target-less goals should simply ignore it.
     """
-    create_file("dir/some_file.sh", "# blah")
+    create_file(repo, "dir/some_file.sh", "# blah")
     assert_count_loc(repo, expected_num_files=1)
     assert_list_stdout(repo, [])
 
-    delete_file("dir/some_file.sh")
+    delete_file(repo, "dir/some_file.sh")
     assert_count_loc(repo, expected_num_files=0)
 
 
@@ -187,7 +229,7 @@ def test_delete_generated_target(repo: str) -> None:
     * https://github.com/pantsbuild/pants/issues/13232
     * https://github.com/pantsbuild/pants/issues/14975
     """
-    delete_file("transitive.sh")
+    delete_file(repo, "transitive.sh")
     for dependents in DependentsOption:
         assert_list_stdout(repo, ["//:lib"], dependents)
         assert_count_loc(repo, dependents, expected_num_files=2)
@@ -200,14 +242,14 @@ def test_delete_generated_target(repo: str) -> None:
 
     # If we also edit a sibling generated target, we should still (for now at least) include the
     # target generator.
-    append_to_file("app.sh", "# foo")
+    append_to_file(repo, "app.sh", "# foo")
     for dependents in DependentsOption:
         assert_list_stdout(repo, ["//:lib", "//app.sh:lib"], dependents)
         assert_count_loc(repo, dependents, expected_num_files=2)
 
 
 def test_delete_atom_target(repo: str) -> None:
-    delete_file("standalone.sh")
+    delete_file(repo, "standalone.sh")
     assert_list_stdout(repo, ["//:standalone"])
 
     # The target-less goal code path will trigger checking that `sources` are valid.
@@ -222,7 +264,7 @@ def test_change_build_file(repo: str) -> None:
     By default, we are overly conservative and assume any BUILD file change affects all targets.
     With --enable-target-origin-sources-blocks=True, we use AST block tracking to precisely map changes.
     """
-    append_to_file("BUILD", "# foo")
+    append_to_file(repo, "BUILD", "# foo")
 
     # Default behavior: Overly conservative (Flag is False)
     # Note that the target generator `//:lib` does not show up.
@@ -239,14 +281,14 @@ def test_change_build_file(repo: str) -> None:
 def test_different_build_file_changed(repo: str) -> None:
     """Only invalidate if the BUILD file where a target is defined has changed, even if the changed
     BUILD file is in the same directory."""
-    create_file("BUILD.txt", "")
+    create_file(repo, "BUILD.txt", "")
     assert_list_stdout(repo, [])
     assert_count_loc(repo, expected_num_files=1)
 
 
 def test_tag_filtering(repo: str) -> None:
-    append_to_file("dep.sh", "# foo")
-    append_to_file("standalone.sh", "# foo")
+    append_to_file(repo, "dep.sh", "# foo")
+    append_to_file(repo, "standalone.sh", "# foo")
 
     assert_list_stdout(repo, ["//dep.sh:lib", "//:standalone"])
     assert_count_loc(repo, expected_num_files=2)
@@ -264,8 +306,8 @@ def test_tag_filtering(repo: str) -> None:
 
     # Regression test for https://github.com/pantsbuild/pants/issues/14977: make sure a generated
     # target w/ different tags via `overrides` is excluded no matter what.
-    reset_edits()
-    append_to_file("transitive.sh", "# foo")
+    reset_edits(repo)
+    append_to_file(repo, "transitive.sh", "# foo")
     assert_list_stdout(
         repo,
         ["//app.sh:lib", "//transitive.sh:lib"],
@@ -281,8 +323,8 @@ def test_tag_filtering(repo: str) -> None:
     #
     # We change `dep.sh`, which has the tag `b`. When we filter for only tag `a`, we should still
     # find the dependents of `dep.sh`, like `app.sh`, and only then apply the filter.
-    reset_edits()
-    append_to_file("dep.sh", "# foo")
+    reset_edits(repo)
+    append_to_file(repo, "dep.sh", "# foo")
     assert_list_stdout(repo, [], DependentsOption.NONE, extra_args=["--tag=a"])
     assert_count_loc(repo, DependentsOption.NONE, expected_num_files=0, extra_args=["--tag=a"])
 
@@ -295,25 +337,19 @@ def test_tag_filtering(repo: str) -> None:
 def test_pants_ignored_file(repo: str) -> None:
     """Regression test for
     https://github.com/pantsbuild/pants/issues/15655#issuecomment-1140081185."""
-    create_file(".ignored/f.txt", "")
+    create_file(repo, ".ignored/f.txt", "")
     for dependents in (DependentsOption.NONE, DependentsOption.DIRECT):
         assert_list_stdout(repo, [], dependents)
         assert_count_loc(repo, dependents, expected_num_files=0)
 
 
 def test_deleted_file() -> None:
-    with temporary_dir(root_dir=get_buildroot()) as worktree:
-        _run_git(["init"])
-        _run_git(["config", "user.email", "you@example.com"])
-        _run_git(["config", "user.name", "Your Name"])
-        _run_git(["config", "commit.gpgsign", "false"])
-
+    with temporary_dir() as root:
         # Currently only the python backend supports deleted file deps properly,
         # so we use a python example.
         project = {
             ".gitignore": dedent(
-                f"""\
-                {Path(worktree).relative_to(get_buildroot())}
+                """\
                 .pants.d/pids
                 __pycache__
                 .coverage.*  # For some reason, CI adds these files
@@ -329,14 +365,10 @@ def test_deleted_file() -> None:
                 """
             ),
         }
-        for fp, content in project.items():
-            create_file(fp, content)
+        _init_repo(root, project)
 
-        _run_git(["add", "."])
-        _run_git(["commit", "-m", "blah"])
-
-        delete_file("src/python/top/foo.py")
-        result = _run_pants_goal(worktree, "list", DependentsOption.TRANSITIVE)
+        delete_file(root, "src/python/top/foo.py")
+        result = _run_pants_goal(root, "list", DependentsOption.TRANSITIVE)
         result.assert_success()
         assert sorted(result.stdout.strip().splitlines()) == [
             "src/python/top/bar.py",
