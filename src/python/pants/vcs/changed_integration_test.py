@@ -18,14 +18,15 @@ from pants.vcs.changed import DependentsOption
 
 
 def _isolated_git_env() -> dict[str, str]:
-    """An environment under which git can only act on the repo in its cwd.
-
-    Inherited `GIT_DIR`, `GIT_WORK_TREE` and friends (e.g. when run from a git hook) override `cwd`,
-    and the user's global config can change behavior such as diff prefixes.
-    """
+    # Inherited `GIT_DIR` and friends (e.g. when run from a git hook) override `cwd`. The Pants
+    # subprocess does not need the same scrubbing because its hermetic env drops them already.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    env.update(_GIT_CONFIG_ISOLATION)
     return env
+
+
+# Keeps the user's git config out of the tests, e.g. `diff.mnemonicPrefix` breaks `--changed-since`.
+_GIT_CONFIG_ISOLATION = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def _run_git(root: str, command: list[str]) -> None:
@@ -44,20 +45,23 @@ def _init_repo(root: str, project: dict[str, str]) -> None:
     _run_git(root, ["config", "user.email", "you@example.com"])
     _run_git(root, ["config", "user.name", "Your Name"])
     _run_git(root, ["config", "commit.gpgsign", "false"])
+    _run_git(root, ["config", "core.excludesFile", "/dev/null"])
     for fp, content in {"BUILDROOT": "", **project}.items():
         create_file(root, fp, content)
     _run_git(root, ["add", "."])
     _run_git(root, ["commit", "-m", "blah"])
 
 
+_GITIGNORE = dedent(
+    """\
+    .pants.d/
+    __pycache__
+    .coverage.*  # For some reason, CI adds these files
+    """
+)
+
 _SHELL_PROJECT = {
-    ".gitignore": dedent(
-        """\
-        .pants.d/
-        __pycache__
-        .coverage.*  # For some reason, CI adds these files
-        """
-    ),
+    ".gitignore": _GITIGNORE,
     "app.sh": "source dep.sh",
     "dep.sh": "source transitive.sh",
     "transitive.sh": "",
@@ -89,6 +93,7 @@ def _temporary_repo(project: dict[str, str]) -> Iterator[str]:
     # The project lives outside the caller's checkout so that running this module directly
     # cannot touch the surrounding repository.
     with temporary_dir() as tmp:
+        # Pants and git report the resolved path, which differs from `tmp` where /tmp is a symlink.
         root = os.path.realpath(tmp)
         _init_repo(root, project)
         yield root
@@ -137,7 +142,7 @@ def _run_pants_goal(
         workdir=str(Path(root, ".pants.d", "workdir")),
         cwd=root,
         use_pantsd=False,
-        extra_env={k: v for k, v in _isolated_git_env().items() if k.startswith("GIT_")},
+        extra_env=_GIT_CONFIG_ISOLATION,
         config={
             "GLOBAL": {"backend_packages": ["pants.backend.python", "pants.backend.shell"]},
             "python": {"interpreter_constraints": ["==3.14.*"]},
@@ -178,7 +183,21 @@ def test_fixture_does_not_touch_surrounding_repo(
     """Regression test for https://github.com/pantsbuild/pants/issues/23824."""
     outer = tmp_path / "outer"
     outer.mkdir()
-    _init_repo(str(outer), {"sentinel.txt": "keep"})
+    # Built without the helpers under test, and with config values that differ from theirs, so a
+    # leaked `git config` shows up in the snapshot.
+    for cmd in (
+        ["init"],
+        ["config", "user.email", "outer@example.com"],
+        ["config", "user.name", "Outer"],
+        ["config", "commit.gpgsign", "false"],
+    ):
+        subprocess.run(["git", *cmd], cwd=outer, env=_isolated_git_env(), check=True)
+    (outer / "BUILDROOT").write_text("")
+    (outer / "sentinel.txt").write_text("keep")
+    for cmd in (["add", "."], ["commit", "-m", "outer"]):
+        subprocess.run(
+            ["git", *cmd], cwd=outer, env=_isolated_git_env(), check=True, capture_output=True
+        )
     (outer / "untracked.txt").write_text("keep")
 
     def snapshot() -> tuple[str, ...]:
@@ -378,13 +397,7 @@ def test_deleted_file() -> None:
     # Currently only the python backend supports deleted file deps properly,
     # so we use a python example.
     project = {
-        ".gitignore": dedent(
-            """\
-            .pants.d/
-            __pycache__
-            .coverage.*  # For some reason, CI adds these files
-            """
-        ),
+        ".gitignore": _GITIGNORE,
         "src/python/top/foo.py": "",
         "src/python/top/bar.py": "import top.foo",
         "src/python/top/bar_test.py": "import top.bar",
