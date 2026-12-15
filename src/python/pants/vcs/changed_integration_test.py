@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from textwrap import dedent
 
@@ -15,10 +17,22 @@ from pants.util.contextutil import temporary_dir
 from pants.vcs.changed import DependentsOption
 
 
+def _isolated_git_env() -> dict[str, str]:
+    """An environment under which git can only act on the repo in its cwd.
+
+    Inherited `GIT_DIR`, `GIT_WORK_TREE` and friends (e.g. when run from a git hook) override `cwd`,
+    and the user's global config can change behavior such as diff prefixes.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
 def _run_git(root: str, command: list[str]) -> None:
     subprocess.run(
         ["git", *command],
         cwd=root,
+        env=_isolated_git_env(),
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -36,44 +50,53 @@ def _init_repo(root: str, project: dict[str, str]) -> None:
     _run_git(root, ["commit", "-m", "blah"])
 
 
-@pytest.fixture
-def repo() -> Iterator[str]:
+_SHELL_PROJECT = {
+    ".gitignore": dedent(
+        """\
+        .pants.d/
+        __pycache__
+        .coverage.*  # For some reason, CI adds these files
+        """
+    ),
+    "app.sh": "source dep.sh",
+    "dep.sh": "source transitive.sh",
+    "transitive.sh": "",
+    "standalone.sh": "",
+    "BUILD": dedent(
+        """\
+        # Use a target generator to test some of its semantics.
+        shell_sources(
+            name="lib",
+            sources=["app.sh", "dep.sh", "transitive.sh", "!standalone.sh"],
+            tags=["a"],
+            overrides={
+                "dep.sh": {"tags": ["b"]},
+            },
+        )
+
+        shell_source(
+            name="standalone",
+            source="standalone.sh",
+            tags=["a"],
+        )
+        """
+    ),
+}
+
+
+@contextmanager
+def _temporary_repo(project: dict[str, str]) -> Iterator[str]:
     # The project lives outside the caller's checkout so that running this module directly
     # cannot touch the surrounding repository.
-    with temporary_dir() as root:
-        project = {
-            ".gitignore": dedent(
-                """\
-                .pants.d/pids
-                __pycache__
-                .coverage.*  # For some reason, CI adds these files
-                """
-            ),
-            "app.sh": "source dep.sh",
-            "dep.sh": "source transitive.sh",
-            "transitive.sh": "",
-            "standalone.sh": "",
-            "BUILD": dedent(
-                """\
-                # Use a target generator to test some of its semantics.
-                shell_sources(
-                    name="lib",
-                    sources=["app.sh", "dep.sh", "transitive.sh", "!standalone.sh"],
-                    tags=["a"],
-                    overrides={
-                        "dep.sh": {"tags": ["b"]},
-                    },
-                )
-
-                shell_source(
-                    name="standalone",
-                    source="standalone.sh",
-                    tags=["a"],
-                )
-                """
-            ),
-        }
+    with temporary_dir() as tmp:
+        root = os.path.realpath(tmp)
         _init_repo(root, project)
+        yield root
+
+
+@pytest.fixture
+def repo() -> Iterator[str]:
+    with _temporary_repo(_SHELL_PROJECT) as root:
         yield root
 
 
@@ -113,6 +136,8 @@ def _run_pants_goal(
         ],
         workdir=str(Path(root, ".pants.d", "workdir")),
         cwd=root,
+        use_pantsd=False,
+        extra_env={k: v for k, v in _isolated_git_env().items() if k.startswith("GIT_")},
         config={
             "GLOBAL": {"backend_packages": ["pants.backend.python", "pants.backend.shell"]},
             "python": {"interpreter_constraints": ["==3.14.*"]},
@@ -159,7 +184,12 @@ def test_fixture_does_not_touch_surrounding_repo(
     def snapshot() -> tuple[str, ...]:
         return tuple(
             subprocess.run(
-                ["git", *cmd], cwd=outer, check=True, capture_output=True, text=True
+                ["git", *cmd],
+                cwd=outer,
+                env=_isolated_git_env(),
+                check=True,
+                capture_output=True,
+                text=True,
             ).stdout
             for cmd in (
                 ["rev-parse", "HEAD"],
@@ -170,16 +200,17 @@ def test_fixture_does_not_touch_surrounding_repo(
 
     before = snapshot()
     monkeypatch.chdir(outer)
-    repo_fixture = repo.__wrapped__()  # type: ignore[attr-defined]
-    root = next(repo_fixture)
-    try:
-        assert not Path(root).resolve().is_relative_to(outer.resolve())
+    monkeypatch.setenv("GIT_DIR", str(outer / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(outer))
+    with _temporary_repo(_SHELL_PROJECT) as root:
+        assert not Path(root).is_relative_to(outer.resolve())
         append_to_file(root, "standalone.sh", "# foo")
+        assert_list_stdout(root, ["//:standalone"])
         reset_edits(root)
-    finally:
-        list(repo_fixture)
+        assert_list_stdout(root, [])
     assert snapshot() == before
     assert (outer / "untracked.txt").read_text() == "keep"
+    assert not (outer / ".pants.d").exists()
 
 
 def test_no_changes(repo: str) -> None:
@@ -344,29 +375,27 @@ def test_pants_ignored_file(repo: str) -> None:
 
 
 def test_deleted_file() -> None:
-    with temporary_dir() as root:
-        # Currently only the python backend supports deleted file deps properly,
-        # so we use a python example.
-        project = {
-            ".gitignore": dedent(
-                """\
-                .pants.d/pids
-                __pycache__
-                .coverage.*  # For some reason, CI adds these files
-                """
-            ),
-            "src/python/top/foo.py": "",
-            "src/python/top/bar.py": "import top.foo",
-            "src/python/top/bar_test.py": "import top.bar",
-            "src/python/top/BUILD": dedent(
-                """\
-                python_sources()
-                python_tests(name="tests")
-                """
-            ),
-        }
-        _init_repo(root, project)
-
+    # Currently only the python backend supports deleted file deps properly,
+    # so we use a python example.
+    project = {
+        ".gitignore": dedent(
+            """\
+            .pants.d/
+            __pycache__
+            .coverage.*  # For some reason, CI adds these files
+            """
+        ),
+        "src/python/top/foo.py": "",
+        "src/python/top/bar.py": "import top.foo",
+        "src/python/top/bar_test.py": "import top.bar",
+        "src/python/top/BUILD": dedent(
+            """\
+            python_sources()
+            python_tests(name="tests")
+            """
+        ),
+    }
+    with _temporary_repo(project) as root:
         delete_file(root, "src/python/top/foo.py")
         result = _run_pants_goal(root, "list", DependentsOption.TRANSITIVE)
         result.assert_success()
