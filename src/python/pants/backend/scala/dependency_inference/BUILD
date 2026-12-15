@@ -16,9 +16,9 @@ scala_sources(
 )
 
 jvm_artifact(
-    name="org.scala-lang_scala-library_2.13.8",
+    name="org.scala-lang_scala-library_2.13.18",
     group="org.scala-lang",
     artifact="scala-library",
-    version="2.13.8",
+    version="2.13.18",
     resolve="scala_parser_dev",
 )

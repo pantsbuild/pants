@@ -9,6 +9,7 @@ from pants.backend.scala.dependency_inference import scala_parser
 from pants.backend.scala.dependency_inference.scala_parser import (
     AnalyzeScalaSourceRequest,
     ScalaImport,
+    ScalaParser,
     ScalaProvidedSymbol,
     ScalaSourceDependencyAnalysis,
 )
@@ -22,7 +23,7 @@ from pants.engine.target import SourcesField
 from pants.jvm import jdk_rules
 from pants.jvm import util_rules as jvm_util_rules
 from pants.jvm.resolve import jvm_tool
-from pants.testutil.rule_runner import PYTHON_BOOTSTRAP_ENV, QueryRule, RuleRunner
+from pants.testutil.rule_runner import PYTHON_BOOTSTRAP_ENV, QueryRule, RuleRunner, engine_error
 from pants.util.frozendict import FrozenDict
 from pants.util.ordered_set import FrozenOrderedSet
 
@@ -41,6 +42,7 @@ def rule_runner() -> RuleRunner:
             *versions.rules(),
             QueryRule(AnalyzeScalaSourceRequest, (SourceFilesRequest,)),
             QueryRule(ScalaSourceDependencyAnalysis, (AnalyzeScalaSourceRequest,)),
+            QueryRule(ScalaParser, ()),
         ],
         target_types=[ScalaSourceTarget],
     )
@@ -877,3 +879,39 @@ def test_new_given_syntax_sip64(rule_runner: RuleRunner) -> None:
         "foo.T",
         "foo.intOrd",
     ]
+
+
+@pytest.mark.parametrize(
+    "version_args, scala_version",
+    [
+        ([], "2.13.18"),
+        (["--scala-parser-version=2.13.17"], "2.13.17"),
+    ],
+)
+def test_default_artifacts_follow_parser_version(
+    rule_runner: RuleRunner, version_args: list[str], scala_version: str
+) -> None:
+    rule_runner.set_options(version_args, env_inherit=PYTHON_BOOTSTRAP_ENV)
+    tool = rule_runner.request(ScalaParser, [])
+
+    assert tool.artifact_inputs == (
+        "org.scalameta:scalameta_2.13:4.17.0",
+        "io.circe:circe-generic_2.13:0.14.1",
+        f"org.scala-lang:scala-library:{scala_version}",
+    )
+
+
+def test_parser_compiler_follows_parser_version(rule_runner: RuleRunner) -> None:
+    rule_runner.set_options(
+        [
+            "--scala-parser-version=2.13.999",
+            "--scala-parser-artifacts=["
+            "'org.scalameta:scalameta_2.13:4.17.0',"
+            "'io.circe:circe-generic_2.13:0.14.1',"
+            "'org.scala-lang:scala-library:2.13.18']",
+        ],
+        env_inherit=PYTHON_BOOTSTRAP_ENV,
+    )
+
+    with engine_error(contains="scala-compiler:2.13.999"):
+        _analyze(rule_runner, "package foo\n")
