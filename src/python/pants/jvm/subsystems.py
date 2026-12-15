@@ -130,6 +130,8 @@ class JvmSubsystem(Subsystem):
             r"^META-INF/[^/]+\.RSA$",
             # interferes with Class-Path: see man jar for i option.
             "META-INF/INDEX.LIST$",
+            r"^module-info\.class$",
+            r"^META-INF/versions/\d+/module-info\.class$",
         ],
         help=softwrap(
             """
