@@ -573,14 +573,14 @@ def test_uv_config_named_indexes_not_explicit() -> None:
         "\n".join(
             generate_uv_index_config(
                 ["internal=https://example.com/simple?token=a=b"],
-                ['https://example.com/"links"'],
+                ['file:///wheels-\U0001f600/"links"'],
                 "index",
                 explicit_named=False,
             )
         )
     )
     assert parsed["index"] == [
-        {"url": 'https://example.com/"links"', "format": "flat"},
+        {"url": 'file:///wheels-\U0001f600/"links"', "format": "flat"},
         {"url": "https://example.com/simple?token=a=b", "name": "internal", "default": True},
     ]
 

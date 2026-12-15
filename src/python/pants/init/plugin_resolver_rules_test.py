@@ -158,6 +158,7 @@ def test_uv_plugins_script_does_not_publish_a_failed_install(harness: ScriptHarn
     assert failed.returncode != 0
     assert "No solution found" in failed.stderr
     assert not (harness.sandbox / _UV_PLUGINS_CACHE_DIR / "key").exists()
+    assert harness.generations() == []
 
     fail_marker.unlink()
     retried = harness.run(python)
@@ -173,6 +174,7 @@ def test_uv_plugins_script_failed_force_keeps_the_published_venv(harness: Script
 
     forced = harness.run(python, force=True)
     assert forced.returncode != 0
+    assert len(harness.generations()) == 1
     (harness.sandbox.parent / "fail-install").unlink()
     after = harness.run(python)
     assert after.returncode == 0, after.stderr
@@ -180,14 +182,19 @@ def test_uv_plugins_script_failed_force_keeps_the_published_venv(harness: Script
     assert harness.uv_calls() == ["venv", "pip", "venv", "pip"]
 
 
-def test_uv_plugins_script_force_keeps_only_the_published_generation(
+def test_uv_plugins_script_force_keeps_the_current_and_previous_generations(
     harness: ScriptHarness,
 ) -> None:
     python = harness.interpreter("py")
-    assert harness.run(python).returncode == 0
-    assert harness.run(python, force=True).returncode == 0
     link = harness.sandbox / _UV_PLUGINS_CACHE_DIR / "key"
-    assert harness.generations() == [link.resolve()]
+    assert harness.run(python).returncode == 0
+    first = link.resolve()
+    assert harness.run(python, force=True).returncode == 0
+    second = link.resolve()
+    assert harness.run(python, force=True).returncode == 0
+    third = link.resolve()
+    assert len({first, second, third}) == 3
+    assert harness.generations() == sorted([second, third])
 
 
 def test_uv_plugins_script_passes_the_ca_bundle(harness: ScriptHarness) -> None:

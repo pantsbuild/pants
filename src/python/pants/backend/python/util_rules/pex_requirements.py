@@ -449,9 +449,9 @@ def generate_uv_index_config(
     parsed_indexes: list[dict[str, str]] = []
     for index, is_find_links in unparsed_indexes:
         name, url = split_index_name(index)
-        val = {"url": json.dumps(url)}
+        val = {"url": json.dumps(url, ensure_ascii=False)}
         if name:
-            val["name"] = json.dumps(name)
+            val["name"] = json.dumps(name, ensure_ascii=False)
             if explicit_named:
                 # All named indexes must be referenced explicitly in `sources`, to match the
                 # preexisting pex resolver behavior.

@@ -58,19 +58,23 @@ _UV_PLUGINS_CACHE_DIR = f".cache/{_UV_PLUGINS_CACHE_NAME}"
 
 _UV_PLUGINS_CERTS_DIR = "certs"
 
-# Swaps the link in one rename, so a reader sees the old venv or the new one and never neither, then
-# deletes every other generation. Running processes reach the venv through the link, which
-# `site.addsitedir` does not resolve, so none of them is still using an old generation.
+# Named uniquely, so a reused PID can never pick the directory of a generation still in use.
+_NEW_GENERATION = "import sys, tempfile; print(tempfile.mkdtemp('.venv', sys.argv[1]))"
+
+# Swaps the link in one rename, so a reader sees the old venv or the new one and never neither.
+# Readers load plugins from the generation the link named when they started, so the one being
+# replaced is kept for any that are still running; older generations are deleted.
 _PUBLISH_GENERATION = dedent(
     """\
     import os, shutil, sys
     generation, link = sys.argv[1:]
+    previous = os.path.realpath(link) if os.path.lexists(link) else None
     os.symlink(generation, f"{generation}.link")
     os.replace(f"{generation}.link", link)
     cache_root, prefix = os.path.split(link)
     for name in os.listdir(cache_root):
         path = os.path.join(cache_root, name)
-        if name.startswith(f"{prefix}.") and name.endswith(".venv") and path != generation:
+        if name.startswith(f"{prefix}.") and name.endswith(".venv") and path not in (generation, previous):
             shutil.rmtree(path, ignore_errors=True)
     """
 )
@@ -103,6 +107,7 @@ def _uv_plugins_script(
     pants_lock = shlex.quote(pants_lock)
     force_flag = "1" if force else ""
     cert_args = f" --cert {shlex.quote(cert)}" if cert else ""
+    py = f"{shlex.quote(python)} -I"
     # Each build goes into a fresh generation under a lock and is published by swapping the link,
     # so a reader never sees a half-built venv, and a failed rebuild leaves the old one in place.
     # A venv whose base interpreter has since been deleted counts as missing and is rebuilt.
@@ -123,17 +128,21 @@ def _uv_plugins_script(
                 exit 1
             fi
             if [ -n "{force_flag}" ] || [ ! -L "${{link}}" ] || [ ! -x "${{link}}/bin/python" ]; then
-                generation="${{link}}.$$.venv"
-                {shlex.quote(rm)} -rf "${{generation}}" "${{generation}}.link"
-                {uv} venv --quiet --no-progress --python {shlex.quote(python)} "${{generation}}"
-                {uv} pip install --quiet --no-progress --python "${{generation}}/bin/python" \\
-                    -r requirements.txt -c constraints.txt{cert_args}
-                {shlex.quote(python)} -I -c {shlex.quote(_PUBLISH_GENERATION)} \\
-                    "${{generation}}" "${{link}}"
+                generation="$({py} -c {shlex.quote(_NEW_GENERATION)} "${{link}}.")"
+                if ! {{
+                    {uv} venv --quiet --no-progress --python {shlex.quote(python)} "${{generation}}" &&
+                    {uv} pip install --quiet --no-progress --python "${{generation}}/bin/python" \\
+                        -r requirements.txt -c constraints.txt{cert_args}
+                }}; then
+                    {shlex.quote(rm)} -rf "${{generation}}"
+                    exit 1
+                fi
+                {py} -c {shlex.quote(_PUBLISH_GENERATION)} "${{generation}}" "${{link}}"
             fi
             ) 200>"${{link}}.lock"
         fi
-        exec "${{link}}/bin/python" -c {shlex.quote(_PRINT_SITE_PACKAGES)}
+        generation="$({shlex.quote(realpath)} "${{link}}")"
+        exec "${{generation}}/bin/python" -c {shlex.quote(_PRINT_SITE_PACKAGES)}
         """
     )
 
