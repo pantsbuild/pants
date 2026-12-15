@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import urllib.parse
 import xml.etree.ElementTree as ET
 from abc import ABC, ABCMeta, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
@@ -591,13 +592,11 @@ class JunitTestExtraEnvVarsField(TestExtraEnvVarsField):
 # -----------------------------------------------------------------------------------------------
 
 
-class JvmRequiredMainClassNameField(JvmMainClassNameField):
-    required = True
-    default = None
+class DeployJarMainClassNameField(JvmMainClassNameField):
     help = help_text(
         """
         `.`-separated name of the JVM class containing the `main()` method to be called when
-        executing this JAR.
+        executing this JAR. Required unless `include_first_party=False`.
         """
     )
 
@@ -912,6 +911,49 @@ class DeployJarMultiReleaseField(BoolField):
     )
 
 
+class DeployJarIncludeThirdPartyField(BoolField):
+    alias = "include_third_party"
+    default = True
+    help = help_text(
+        """
+        Whether to include the third-party dependencies in the jar: the `jvm_artifact` targets
+        it depends on, and the jars those bring in from the lockfile.
+        """
+    )
+
+
+class DeployJarIncludeFirstPartyField(BoolField):
+    alias = "include_first_party"
+    default = True
+    help = help_text(
+        """
+        Whether to include the first-party code in the jar: everything on its classpath that
+        does not come from a `jvm_artifact`.
+
+        Two `deploy_jar` targets that split an application should set the same `dependencies`,
+        `resolve`, `shading_rules`, `duplicate_policy`, `exclude_files` and `multi_release`.
+        Duplicate files across the two jars are not merged.
+        """
+    )
+
+
+class DeployJarManifestClassPathField(StringSequenceField):
+    alias = "manifest_class_path"
+    default = ()
+    value: tuple[str, ...]
+    help = help_text(
+        """
+        Paths to write to the `Class-Path` attribute of the jar's manifest, relative to the jar.
+        Pants URL-encodes the paths, so write them unencoded.
+
+        To run a split application with `java -jar`, list its third-party jar here.
+        """
+    )
+
+    def url_encoded(self) -> tuple[str, ...]:
+        return tuple(urllib.parse.quote(path) for path in self.value)
+
+
 class DeployJarTarget(Target):
     alias = "deploy_jar"
     core_fields = (
@@ -919,22 +961,49 @@ class DeployJarTarget(Target):
         RestartableField,
         OutputPathField,
         JvmDependenciesField,
-        JvmRequiredMainClassNameField,
+        DeployJarMainClassNameField,
         JvmJdkField,
         JvmResolveField,
         DeployJarDuplicatePolicyField,
         DeployJarShadingRulesField,
         DeployJarExcludeFilesField,
         DeployJarMultiReleaseField,
+        DeployJarIncludeFirstPartyField,
+        DeployJarIncludeThirdPartyField,
+        DeployJarManifestClassPathField,
     )
     help = help_text(
         """
         A `jar` file with first and third-party code bundled for deploys.
 
-        The JAR will contain class files for both first-party code and
+        By default, the JAR will contain class files for both first-party code and
         third-party dependencies, all in a common directory structure.
         """
     )
+
+    def validate(self) -> None:
+        include_first_party = self[DeployJarIncludeFirstPartyField].value
+        if not (include_first_party or self[DeployJarIncludeThirdPartyField].value):
+            raise InvalidTargetException(
+                softwrap(
+                    f"""
+                    The `{self.alias}` target {self.address} sets both
+                    `{DeployJarIncludeFirstPartyField.alias}` and
+                    `{DeployJarIncludeThirdPartyField.alias}` to `False`, so the jar would
+                    be empty.
+                    """
+                )
+            )
+        if include_first_party and self[DeployJarMainClassNameField].value is None:
+            raise InvalidTargetException(
+                softwrap(
+                    f"""
+                    The `{self.alias}` target {self.address} must set
+                    `{DeployJarMainClassNameField.alias}` unless
+                    `{DeployJarIncludeFirstPartyField.alias}=False`.
+                    """
+                )
+            )
 
 
 # -----------------------------------------------------------------------------------------------

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import zipfile
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from textwrap import dedent
 
 import pytest
@@ -17,9 +19,11 @@ from pants.backend.java.target_types import JavaSourcesGeneratorTarget
 from pants.backend.java.target_types import rules as target_types_rules
 from pants.build_graph.address import Address
 from pants.core.goals.package import BuiltPackage
+from pants.core.goals.run import RunRequest
 from pants.core.util_rules.system_binaries import BashBinary, UnzipBinary
-from pants.engine.fs import Digest, DigestContents, FileDigest, Snapshot
+from pants.engine.fs import Digest, DigestContents, FileDigest, MergeDigests, Snapshot
 from pants.engine.process import Process, ProcessResult
+from pants.engine.target import InvalidFieldException, InvalidTargetException
 from pants.jvm import jdk_rules
 from pants.jvm.classpath import rules as classpath_rules
 from pants.jvm.jar_tool import jar_tool
@@ -32,23 +36,31 @@ from pants.jvm.resolve.coordinate import Coordinate, Coordinates
 from pants.jvm.resolve.coursier_fetch import CoursierLockfileEntry, CoursierResolvedLockfile
 from pants.jvm.resolve.coursier_test_util import EMPTY_JVM_LOCKFILE
 from pants.jvm.resolve.lockfile_metadata import JVMLockfileMetadata
+from pants.jvm.run_deploy_jar import rules as run_deploy_jar_rules
 from pants.jvm.shading.rules import rules as shading_rules
 from pants.jvm.strip_jar import strip_jar
 from pants.jvm.target_types import (
     JVM_SHADING_RULE_TYPES,
     DeployJarDuplicateRule,
+    DeployJarIncludeFirstPartyField,
+    DeployJarIncludeThirdPartyField,
     DeployJarTarget,
     JvmArtifactJarSourceField,
     JvmArtifactTarget,
 )
 from pants.jvm.testutil import maybe_skip_jdk_test
 from pants.jvm.util_rules import rules as util_rules
-from pants.testutil.rule_runner import PYTHON_BOOTSTRAP_ENV, QueryRule, RuleRunner
+from pants.testutil.rule_runner import PYTHON_BOOTSTRAP_ENV, QueryRule, RuleRunner, engine_error
+from pants.util.frozendict import FrozenDict
 from pants.util.logging import LogLevel
 
 
 @pytest.fixture
 def rule_runner() -> RuleRunner:
+    return _rule_runner()
+
+
+def _rule_runner(max_workunit_verbosity: LogLevel = LogLevel.DEBUG) -> RuleRunner:
     rule_runner = RuleRunner(
         rules=[
             *classpath_rules(),
@@ -56,6 +68,7 @@ def rule_runner() -> RuleRunner:
             *strip_jar.rules(),
             *jar_tool.rules(),
             *deploy_jar_rules(),
+            *run_deploy_jar_rules(),
             *javac_rules(),
             *jdk_rules.rules(),
             *java_dep_inf_rules(),
@@ -66,6 +79,7 @@ def rule_runner() -> RuleRunner:
             QueryRule(UnzipBinary, ()),
             QueryRule(InternalJdk, ()),
             QueryRule(BuiltPackage, (DeployJarFieldSet,)),
+            QueryRule(RunRequest, (DeployJarFieldSet,)),
             QueryRule(ProcessResult, (JvmProcess,)),
             QueryRule(ProcessResult, (Process,)),
         ],
@@ -78,6 +92,7 @@ def rule_runner() -> RuleRunner:
             DeployJarDuplicateRule.alias: DeployJarDuplicateRule,
             **{rule.alias: rule for rule in JVM_SHADING_RULE_TYPES},
         },
+        max_workunit_verbosity=max_workunit_verbosity,
     )
     rule_runner.set_options(args=[], env_inherit=PYTHON_BOOTSTRAP_ENV)
     return rule_runner
@@ -536,17 +551,24 @@ def _jar_bytes(entries: Mapping[str, str | bytes]) -> bytes:
     return buffer.getvalue()
 
 
-def _local_artifacts_lockfile(jars: Mapping[str, bytes]) -> str:
+def _local_artifacts_lockfile(
+    jars: Mapping[str, bytes], dependencies: Mapping[str, Sequence[str]] = FrozenDict()
+) -> str:
+    coords = {
+        name: Coordinate(group="org.pantsbuild.example", artifact=name, version="1.0")
+        for name in jars
+    }
     entries = []
     requirements = []
     for name, jar in jars.items():
-        coord = Coordinate(group="org.pantsbuild.example", artifact=name, version="1.0")
+        coord = coords[name]
+        deps = Coordinates(coords[dep] for dep in dependencies.get(name, ()))
         entries.append(
             CoursierLockfileEntry(
                 coord=coord,
                 file_name=f"{coord.group}_{coord.artifact}_{coord.version}.jar",
-                direct_dependencies=Coordinates([]),
-                dependencies=Coordinates([]),
+                direct_dependencies=deps,
+                dependencies=deps,
                 file_digest=FileDigest(hashlib.sha256(jar).hexdigest(), len(jar)),
                 pants_address=f"//:{name}",
             )
@@ -723,3 +745,131 @@ def _deploy_jar_test(
     )
 
     assert process_result.stdout.decode("utf-8").strip() == "Hello, World!"
+
+
+def _split_example_files() -> dict[str, str | bytes]:
+    greeting_jar = _jar_bytes({"greeting.txt": "Hello"})
+    farewell_jar = _jar_bytes({"farewell.txt": "World"})
+    return {
+        "BUILD": dedent(
+            """\
+            deploy_jar(
+                name="app",
+                main="org.pantsbuild.example.Example",
+                output_path="dave.jar",
+                dependencies=[":example"],
+                include_third_party=False,
+                manifest_class_path=["lib/dave deps.jar"],
+            )
+
+            deploy_jar(
+                name="app-deps",
+                output_path="lib/dave deps.jar",
+                dependencies=[":example"],
+                include_first_party=False,
+            )
+
+            java_sources(
+                name="example",
+                dependencies=[":greeting"],
+            )
+
+            jvm_artifact(
+                name="greeting",
+                group="org.pantsbuild.example",
+                artifact="greeting",
+                version="1.0",
+                jar="greeting.jar",
+            )
+
+            jvm_artifact(
+                name="farewell",
+                group="org.pantsbuild.example",
+                artifact="farewell",
+                version="1.0",
+                jar="farewell.jar",
+            )
+            """
+        ),
+        "greeting.jar": greeting_jar,
+        "farewell.jar": farewell_jar,
+        "3rdparty/jvm/default.lock": _local_artifacts_lockfile(
+            {"greeting": greeting_jar, "farewell": farewell_jar},
+            {"greeting": ["farewell"]},
+        ),
+        "Example.java": GREETING_MAIN_SOURCE,
+    }
+
+
+def _deploy_jar_field_set(rule_runner: RuleRunner, name: str) -> DeployJarFieldSet:
+    return DeployJarFieldSet.create(rule_runner.get_target(Address("", target_name=name)))
+
+
+@maybe_skip_jdk_test
+def test_deploy_jar_first_and_third_party_jars(rule_runner: RuleRunner) -> None:
+    rule_runner.write_files(_split_example_files())
+
+    first_party, third_party = (
+        rule_runner.request(BuiltPackage, [_deploy_jar_field_set(rule_runner, name)])
+        for name in ("app", "app-deps")
+    )
+    assert sorted(_jar_names(rule_runner, first_party.digest, "dave.jar")) == [
+        "META-INF/",
+        "META-INF/MANIFEST.MF",
+        "org/",
+        "org/pantsbuild/",
+        "org/pantsbuild/example/",
+        "org/pantsbuild/example/Example.class",
+    ]
+    assert sorted(_jar_names(rule_runner, third_party.digest, "lib/dave deps.jar")) == [
+        "META-INF/",
+        "META-INF/MANIFEST.MF",
+        "farewell.txt",
+        "greeting.txt",
+    ]
+
+    both_jars = rule_runner.request(
+        Digest, [MergeDigests([first_party.digest, third_party.digest])]
+    )
+    assert _run_jar(rule_runner, both_jars) == "Hello"
+
+
+def test_run_deploy_jar_without_main(rule_runner: RuleRunner) -> None:
+    rule_runner.write_files({"BUILD": 'deploy_jar(name="app", include_first_party=False)\n'})
+    with engine_error(InvalidFieldException, contains="has no `main`"):
+        rule_runner.request(RunRequest, [_deploy_jar_field_set(rule_runner, "app")])
+
+
+@pytest.mark.parametrize(
+    "fields, error",
+    [
+        ("include_first_party=False, include_third_party=False", "so the jar would be empty"),
+        ("", "must set `main` unless `include_first_party=False`"),
+    ],
+)
+def test_deploy_jar_field_validation(rule_runner: RuleRunner, fields: str, error: str) -> None:
+    rule_runner.write_files({"BUILD": f'deploy_jar(name="app", {fields})\n'})
+    with engine_error(InvalidTargetException, contains=error):
+        rule_runner.get_target(Address("", target_name="app"))
+
+
+@maybe_skip_jdk_test
+def test_deploy_jar_split_shares_the_classpath_work() -> None:
+    rule_runner = _rule_runner(max_workunit_verbosity=LogLevel.TRACE)
+    rule_runner.write_files(_split_example_files())
+    first_party = _deploy_jar_field_set(rule_runner, "app")
+    third_party = dataclasses.replace(
+        first_party,
+        include_first_party=DeployJarIncludeFirstPartyField(False, first_party.address),
+        include_third_party=DeployJarIncludeThirdPartyField(True, first_party.address),
+    )
+
+    rule_runner.scheduler.enable_streaming_workunits()
+    rule_runner.request(BuiltPackage, [first_party])
+    rule_runner.request(BuiltPackage, [third_party])
+    workunits = rule_runner.scheduler.poll_workunits(LogLevel.TRACE)["completed"]
+    runs = Counter(workunit["name"] for workunit in workunits)
+
+    classpath = "pants.jvm.classpath.classpath"
+    walk = "pants.engine.internals.graph.transitive_dependency_mapping"
+    assert {name: runs[name] for name in (classpath, walk)} == {classpath: 1, walk: 1}
