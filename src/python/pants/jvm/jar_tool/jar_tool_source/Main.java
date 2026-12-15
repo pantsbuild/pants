@@ -209,6 +209,9 @@ public final class Main {
       this.manifest = manifest;
     }
 
+    @Option(name = "-multi_release", usage = "Write Multi-Release: true to the manifest.")
+    private boolean multiRelease;
+
     @Option(name = "-update", usage = "Update the jar if it already exists, otherwise create it.")
     private boolean update;
 
@@ -456,9 +459,14 @@ public final class Main {
 
   private static final Joiner CLASS_PATH_JOINER = Joiner.on(' ');
 
+  private static final Name MULTI_RELEASE = new Name("Multi-Release");
+
   @Nullable
   private Manifest getManifest() throws IOException {
-    if (options.manifest == null && options.mainClass == null && options.classPath == null) {
+    if (options.manifest == null
+        && options.mainClass == null
+        && options.classPath == null
+        && !options.multiRelease) {
       return null;
     }
 
@@ -471,6 +479,9 @@ public final class Main {
           CLASS_PATH_JOINER.join(
               FluentIterable.from(options.classPath).transformAndConcat(ENTRY_TO_PATHS));
       mf.getMainAttributes().put(Name.CLASS_PATH, classpath);
+    }
+    if (options.multiRelease) {
+      mf.getMainAttributes().put(MULTI_RELEASE, "true");
     }
     return mf;
   }

@@ -613,6 +613,84 @@ def test_deploy_jar_module_descriptors(rule_runner: RuleRunner) -> None:
     assert "META-INF/versions/9/module-info.class" not in names
 
 
+def _run_jar(rule_runner: RuleRunner, digest: Digest) -> str:
+    jdk = rule_runner.request(InternalJdk, [])
+    result = rule_runner.request(
+        ProcessResult,
+        [
+            JvmProcess(
+                jdk=jdk,
+                argv=("-jar", "dave.jar"),
+                classpath_entries=[],
+                description="Run the deploy jar",
+                input_digest=digest,
+                use_nailgun=False,
+            )
+        ],
+    )
+    return result.stdout.decode().strip()
+
+
+GREETING_MAIN_SOURCE = dedent(
+    """
+    package org.pantsbuild.example;
+
+    import java.io.InputStream;
+    import java.nio.charset.StandardCharsets;
+
+    public class Example {
+        public static void main(String[] args) throws Exception {
+            try (InputStream in = Example.class.getResourceAsStream("/greeting.txt")) {
+                System.out.println(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+    }
+    """
+)
+
+
+@maybe_skip_jdk_test
+def test_deploy_jar_multi_release(rule_runner: RuleRunner) -> None:
+    greeting_jar = _jar_bytes(
+        {"greeting.txt": "base", "META-INF/versions/9/greeting.txt": "versioned"}
+    )
+    rule_runner.write_files(
+        {
+            "BUILD": dedent(
+                """\
+                deploy_jar(
+                    name="example_app_deploy_jar",
+                    main="org.pantsbuild.example.Example",
+                    output_path="dave.jar",
+                    dependencies=[":example"],
+                    multi_release=True,
+                )
+
+                java_sources(
+                    name="example",
+                    dependencies=[":greeting"],
+                )
+
+                jvm_artifact(
+                    name="greeting",
+                    group="org.pantsbuild.example",
+                    artifact="greeting",
+                    version="1.0",
+                    jar="greeting.jar",
+                )
+                """
+            ),
+            "Example.java": GREETING_MAIN_SOURCE,
+            "greeting.jar": greeting_jar,
+            "3rdparty/jvm/default.lock": _local_artifacts_lockfile({"greeting": greeting_jar}),
+        }
+    )
+
+    tgt = rule_runner.get_target(Address("", target_name="example_app_deploy_jar"))
+    fat_jar = rule_runner.request(BuiltPackage, [DeployJarFieldSet.create(tgt)])
+    assert _run_jar(rule_runner, fat_jar.digest) == "versioned"
+
+
 def _deploy_jar_test(
     rule_runner: RuleRunner,
     target_name: str,

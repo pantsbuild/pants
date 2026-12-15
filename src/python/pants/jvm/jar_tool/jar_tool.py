@@ -80,6 +80,7 @@ class JarToolRequest:
     skip: tuple[str, ...]
     compress: bool
     update: bool
+    multi_release: bool
 
     def __init__(
         self,
@@ -97,6 +98,7 @@ class JarToolRequest:
         skip: Iterable[str] | None = None,
         compress: bool = False,
         update: bool = False,
+        multi_release: bool = False,
     ) -> None:
         _file_mappings = {**(file_mappings or {}), **({f: f for f in (files or [])})}
 
@@ -112,6 +114,7 @@ class JarToolRequest:
         object.__setattr__(self, "skip", tuple(skip or ()))
         object.__setattr__(self, "compress", compress)
         object.__setattr__(self, "update", update)
+        object.__setattr__(self, "multi_release", multi_release)
 
     @staticmethod
     def __parse_policies(
@@ -198,6 +201,7 @@ async def run_jar_tool(
             ),
             *((f"-policies={policies}",) if policies else ()),
             *((f"-skip={','.join(request.skip)}",) if request.skip else ()),
+            *(("-multi_release=true",) if request.multi_release else ()),
             *(("-compress",) if request.compress else ()),
             *(("-update",) if request.update else ()),
         ],
