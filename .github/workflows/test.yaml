@@ -1223,6 +1223,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_arm64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-24.04-arm-8
     steps:
@@ -1320,6 +1321,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -1450,6 +1452,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -1580,6 +1583,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -1710,6 +1714,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -1840,6 +1845,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -1970,6 +1976,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -2100,6 +2107,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -2230,6 +2238,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -2360,6 +2369,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -2490,6 +2500,7 @@ jobs:
     needs:
     - bootstrap_pants_linux_x86_64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
@@ -2621,6 +2632,7 @@ jobs:
     needs:
     - bootstrap_pants_macos14_arm64
     - classify_changes
+    repo-token: ${{ secrets.GITHUB_TOKEN }}
     runs-on:
     - depot-macos-15
     steps:

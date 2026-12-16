@@ -444,8 +444,8 @@ def install_python_headers_in_manylinux_container() -> Step:
 
 
 # NOTE: Any updates to the version of arduino/setup-protoc will require an audit of the updated  source code to verify
-# nothing "bad" has been added to the action. (We pass the user's GitHub secret to the action in order to avoid the
-# default GitHub rate limits when downloading protoc._
+# nothing "bad" has been added to the action. We pass the user's GitHub secret to the action in order to avoid the
+# default GitHub rate limits when downloading protoc.
 def install_protoc() -> Step:
     return {
         "name": "Install Protoc",
@@ -843,6 +843,8 @@ def test_jobs(
         "name": human_readable_job_name,
         "runs-on": helper.runs_on(),
         "needs": helper.job_name("bootstrap_pants"),
+        # Some tests hit the Github API and can get rate-limited without a token.
+        "repo-token": "${{ secrets.GITHUB_TOKEN }}",
         "env": helper.platform_env(),
         "timeout-minutes": 90,
         "if": IS_PANTS_OWNER,
