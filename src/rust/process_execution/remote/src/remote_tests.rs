@@ -335,6 +335,12 @@ async fn make_execute_request_with_instance_name() {
                 .into(),
         ),
         input_root_digest: Some((&input_directory.digest()).into()),
+        platform: Some(remexec::Platform {
+            properties: vec![remexec::platform::Property {
+                name: "target_platform".to_owned(),
+                value: "apple-2e".to_owned(),
+            }],
+        }),
         ..Default::default()
     };
 
@@ -343,10 +349,10 @@ async fn make_execute_request_with_instance_name() {
         action_digest: Some(
             (&Digest::new(
                 Fingerprint::from_hex_string(
-                    "b7e49a5b8c0ebfc83cd5781dd969e0944c96f72abd33a0b7cdd41fcb5c49c03f",
+                    "5ea1325c57878131c7391b89743e08e6746ba962d2911a5c719191261a5f2bf9",
                 )
                 .unwrap(),
-                141,
+                172,
             ))
                 .into(),
         ),
@@ -523,6 +529,8 @@ async fn make_execute_request_with_jdk() {
                 .into(),
         ),
         input_root_digest: Some((&input_directory.digest()).into()),
+        // Local processes do not set `Action.platform`.
+        platform: None,
         ..Default::default()
     };
 
@@ -621,6 +629,7 @@ async fn make_execute_request_with_jdk_and_extra_platform_properties() {
                 .into(),
         ),
         input_root_digest: Some((&input_directory.digest()).into()),
+        platform: want_command.platform.clone(),
         ..Default::default()
     };
 
@@ -628,10 +637,10 @@ async fn make_execute_request_with_jdk_and_extra_platform_properties() {
         action_digest: Some(
             (&Digest::new(
                 Fingerprint::from_hex_string(
-                    "0291bda0da047d715b6da33c1e4c2a74679ab06c95a32424ea754f70be5242ed",
+                    "a84ab44cdba0fa4be5d79d4686499b95dc1114217c3cfa1b1c405edaaa38a563",
                 )
                 .unwrap(),
-                141,
+                219,
             ))
                 .into(),
         ),
