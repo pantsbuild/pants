@@ -844,8 +844,7 @@ def test_jobs(
         "runs-on": helper.runs_on(),
         "needs": helper.job_name("bootstrap_pants"),
         # Some tests hit the Github API and can get rate-limited without a token.
-        "repo-token": "${{ secrets.GITHUB_TOKEN }}",
-        "env": helper.platform_env(),
+        "env": {"GITHUB_TOKEN": gha_expr("secrets.GITHUB_TOKEN"), **helper.platform_env()},
         "timeout-minutes": 90,
         "if": IS_PANTS_OWNER,
         "steps": [
