@@ -91,4 +91,5 @@ services:
       - runner
     volumes:
       - ${BUILDBARN_ASSETS_ROOT}/worker.jsonnet:/config/worker.jsonnet:ro
+      - ${BUILDBARN_ASSETS_ROOT}/runtime.libsonnet:/config/runtime.libsonnet:ro
       - ${BUILDBARN_RUNTIME_ROOT}/worker:/worker

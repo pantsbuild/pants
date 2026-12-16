@@ -1,3 +1,5 @@
+local runtime = import '/config/runtime.libsonnet';
+
 {
   blobstore: {
     contentAddressableStorage: {grpc: {client: {address: 'storage:8981'}}},
@@ -22,6 +24,13 @@
       endpoint: {address: 'unix:///worker/runner'},
       concurrency: 1,
       instanceNamePrefix: '',
+      // Must match the platform properties that `stack.py` passes to Pants.
+      platform: {
+        properties: [
+          {name: 'OSFamily', value: 'linux'},
+          {name: 'container-image', value: 'docker://' + runtime.executionImage},
+        ],
+      },
       workerId: {
         datacenter: 'pants',
         rack: 'buildbarn',
