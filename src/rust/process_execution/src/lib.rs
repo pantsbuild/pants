@@ -1352,6 +1352,10 @@ pub async fn make_execute_request(
             });
     }
 
+    let is_remote_execution = matches!(
+        req.execution_environment.strategy,
+        ProcessExecutionStrategy::RemoteExecution(_)
+    );
     let mut platform_properties = match &req.execution_environment.strategy {
         ProcessExecutionStrategy::RemoteExecution(properties) => properties.clone(),
         _ => vec![],
@@ -1441,13 +1445,13 @@ pub async fn make_execute_request(
         platform_properties.push(("JDK_SYMLINK".to_owned(), ".jdk".to_owned()));
     }
 
-    // Platform manipulation on the deprecated `Command.platform` field.
+    // REAPI v2.2+ says clients SHOULD set platform properties on both `Action` and the deprecated
+    // `Command`. Build them once here and set `Action.platform` after the `Action` is created.
     #[expect(
         deprecated,
-        reason = "Intentional use of deprecated Command.platform; \
-                                will migrate to Action.platform once target servers support it"
+        reason = "Command.platform is still set for servers older than REAPI v2.2"
     )]
-    {
+    let action_platform = {
         // Extract `Platform` proto from the `Command` to avoid a partial move of `Command`.
         let mut command_platform = command.platform.take().unwrap_or_default();
 
@@ -1478,8 +1482,9 @@ pub async fn make_execute_request(
             });
 
         // Store the separate copy back into the Command proto.
-        command.platform = Some(command_platform);
-    }
+        command.platform = Some(command_platform.clone());
+        command_platform
+    };
 
     // Sort the environment variables. REv2 spec requires sorting by name for same reasons that
     // platform properties are sorted, i.e. consistent hashing.
@@ -1506,6 +1511,12 @@ pub async fn make_execute_request(
         input_root_digest: Some(input_root_digest.as_digest().into()),
         ..remexec::Action::default()
     };
+
+    // Only for remote execution: `Action.platform` is part of the Action digest, which is also the
+    // remote cache key for local processes.
+    if is_remote_execution && !action_platform.properties.is_empty() {
+        action.platform = Some(action_platform);
+    }
 
     if let Some(timeout) = req.timeout {
         action.timeout = Some(prost_types::Duration::try_from(timeout).unwrap());
