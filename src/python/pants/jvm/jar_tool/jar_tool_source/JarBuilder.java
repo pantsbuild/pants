@@ -33,10 +33,14 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -642,6 +646,12 @@ public class JarBuilder implements Closeable {
 
   @Nullable private ByteSource manifest;
 
+  private static final LocalDateTime NORMALIZED_TIME = LocalDateTime.of(2000, 1, 1, 0, 0);
+
+  private static final int MAX_OPEN_JARS = 64;
+
+  private final boolean normalize;
+
   /**
    * Creates a JarBuilder that will write scheduled jar additions to {@code target} upon {@link
    * #write}.
@@ -665,8 +675,23 @@ public class JarBuilder implements Closeable {
    * @param listener A progress listener
    */
   public JarBuilder(File target, Listener listener) {
+    this(target, listener, false);
+  }
+
+  /**
+   * Creates a JarBuilder that will write scheduled jar additions to {@code target} upon {@link
+   * #write}.
+   *
+   * <p>If the {@code target} does not exist a new jar will be created at its path.
+   *
+   * @param target The target jar file to write.
+   * @param listener A progress listener
+   * @param normalize Whether to write the entries sorted by name, all with one fixed time.
+   */
+  public JarBuilder(File target, Listener listener, boolean normalize) {
     this.target = Preconditions.checkNotNull(target);
     this.listener = Preconditions.checkNotNull(listener);
+    this.normalize = normalize;
   }
 
   @Override
@@ -990,15 +1015,19 @@ public class JarBuilder implements Closeable {
       try {
         JarWriter writer = jarWriter(tmp, compress);
         writer.write(JarFile.MANIFEST_NAME, manifest == null ? DEFAULT_MANIFEST : manifest);
-        List<ReadableJarEntry> jarEntries = Lists.newArrayList();
-        for (ReadableEntry entry : entries) {
-          if (entry instanceof ReadableJarEntry) {
-            jarEntries.add((ReadableJarEntry) entry);
-          } else {
-            writer.write(entry.getJarPath(), entry.contents);
+        if (normalize) {
+          writeSorted(writer, entries);
+        } else {
+          List<ReadableJarEntry> jarEntries = Lists.newArrayList();
+          for (ReadableEntry entry : entries) {
+            if (entry instanceof ReadableJarEntry) {
+              jarEntries.add((ReadableJarEntry) entry);
+            } else {
+              writer.write(entry.getJarPath(), entry.contents);
+            }
           }
+          copyJarFiles(writer, jarEntries);
         }
-        copyJarFiles(writer, jarEntries);
 
         // Close all open files, the moveFile below might need to copy instead of just rename.
         closer.close();
@@ -1050,6 +1079,49 @@ public class JarBuilder implements Closeable {
       } finally {
         jarFileCloser.close();
       }
+    }
+  }
+
+  private void writeSorted(JarWriter writer, Iterable<ReadableEntry> entries) throws IOException {
+    List<ReadableEntry> sorted = Lists.newArrayList(entries);
+    sorted.sort(Comparator.comparing(ReadableEntry::getJarPath));
+    OpenJarFiles jarFiles = closer.register(new OpenJarFiles());
+    for (ReadableEntry entry : sorted) {
+      if (entry instanceof ReadableJarEntry) {
+        JarEntry jarEntry = ((ReadableJarEntry) entry).getJarEntry();
+        writer.copy(jarEntry.getName(), jarFiles.get(entry.getSource().name()), jarEntry);
+      } else {
+        writer.write(entry.getJarPath(), entry.contents);
+      }
+    }
+  }
+
+  private static final class OpenJarFiles implements Closeable {
+    private final Map<String, JarFile> byPath = new LinkedHashMap<>(16, 0.75f, true);
+
+    JarFile get(String path) throws IOException {
+      JarFile jarFile = byPath.get(path);
+      if (jarFile == null) {
+        if (byPath.size() == MAX_OPEN_JARS) {
+          Iterator<JarFile> leastRecentlyUsed = byPath.values().iterator();
+          JarFile evicted = leastRecentlyUsed.next();
+          leastRecentlyUsed.remove();
+          evicted.close();
+        }
+        jarFile = new JarFile(new File(path), false);
+        byPath.put(path, jarFile);
+      }
+      return jarFile;
+    }
+
+    @Override
+    public void close() throws IOException {
+      Closer closer = Closer.create();
+      for (JarFile jarFile : byPath.values()) {
+        closer.register(jarFile);
+      }
+      byPath.clear();
+      closer.close();
     }
   }
 
@@ -1192,14 +1264,24 @@ public class JarBuilder implements Closeable {
   private static final class JarWriter {
     static class EntryFactory {
       private final boolean compress;
+      @Nullable private final Long time;
 
-      EntryFactory(boolean compress) {
+      EntryFactory(boolean compress, @Nullable Long time) {
         this.compress = compress;
+        this.time = time;
+      }
+
+      JarEntry createEntry(String path) {
+        JarEntry entry = new JarEntry(path);
+        if (time != null) {
+          entry.setTime(time);
+        }
+        return entry;
       }
 
       JarEntry createEntry(String path, ByteSource contents) throws IOException {
 
-        JarEntry entry = new JarEntry(path);
+        JarEntry entry = createEntry(path);
         entry.setMethod(compress ? JarEntry.DEFLATED : JarEntry.STORED);
         if (!compress) {
           prepareEntry(entry, contents);
@@ -1239,9 +1321,9 @@ public class JarBuilder implements Closeable {
     private final JarOutputStream out;
     private final EntryFactory entryFactory;
 
-    private JarWriter(JarOutputStream out, boolean compress) {
+    private JarWriter(JarOutputStream out, boolean compress, @Nullable Long time) {
       this.out = out;
-      this.entryFactory = new EntryFactory(compress);
+      this.entryFactory = new EntryFactory(compress, time);
     }
 
     public void write(String path, ByteSource contents) throws IOException {
@@ -1252,7 +1334,7 @@ public class JarBuilder implements Closeable {
 
     public void copy(String path, JarFile jarIn, JarEntry srcJarEntry) throws IOException {
       ensureParentDir(path);
-      JarEntryCopier.copyEntry(out, path, jarIn, srcJarEntry);
+      JarEntryCopier.copyEntry(out, path, jarIn, srcJarEntry, entryFactory.time);
     }
 
     private void ensureParentDir(String path) throws IOException {
@@ -1265,7 +1347,7 @@ public class JarBuilder implements Closeable {
           ancestry.add(component);
           if (!directories.contains(ancestry)) {
             directories.add(ImmutableList.copyOf(ancestry));
-            out.putNextEntry(new JarEntry(joinJarPath(ancestry) + "/"));
+            out.putNextEntry(entryFactory.createEntry(joinJarPath(ancestry) + "/"));
           }
         }
       }
@@ -1291,7 +1373,12 @@ public class JarBuilder implements Closeable {
             jar.closeEntry();
           }
         });
-    return new JarWriter(jar, compress);
+    return new JarWriter(
+        jar,
+        compress,
+        normalize
+            ? NORMALIZED_TIME.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            : null);
   }
 
   private static ByteSource entrySupplier(final InputSupplier<JarFile> jar, final JarEntry entry) {

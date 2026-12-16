@@ -6,6 +6,7 @@ package org.pantsbuild.tools.jar;
 import com.google.common.base.Preconditions;
 import com.google.common.io.ByteStreams;
 import com.google.common.io.Closer;
+import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,6 +17,7 @@ import java.util.jar.JarOutputStream;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import javax.annotation.Nullable;
 
 /**
  * Copies jar entries from one jar to another without de-compressing and re-compressing when the
@@ -104,6 +106,10 @@ final class JarEntryCopier {
 
   private static final int DATA_DESCRIPTOR_FLAG = 1 << 3;
 
+  private static final int EXTENDED_TIMESTAMP_TAG = 0x5455;
+
+  private static final int NTFS_TAG = 0x000a;
+
   /**
    * Copy a jar entry to an output file without decompressing and re-compressing the entry when it
    * is {@link ZipEntry#DEFLATED}.
@@ -113,13 +119,16 @@ final class JarEntryCopier {
    * @param jarIn The input JarFile.
    * @param jarEntry The entry extracted from <code>jarIn</code>. The compression method passed in
    *     to this entry is preserved in the output file.
+   * @param time The time to give the entry, which also drops its timestamp extra fields, or null to
+   *     keep the entry's own time and extra fields.
    * @throws IOException if there is a problem reading from {@code jarIn} or writing to {@code
    *     jarOut}.
    */
-  static void copyEntry(JarOutputStream jarOut, String name, JarFile jarIn, JarEntry jarEntry)
+  static void copyEntry(
+      JarOutputStream jarOut, String name, JarFile jarIn, JarEntry jarEntry, @Nullable Long time)
       throws IOException {
 
-    JarEntry outEntry = new JarEntry(jarEntry);
+    JarEntry outEntry = time == null ? new JarEntry(jarEntry) : normalizedEntry(jarEntry, time);
     ZE_NAME.set(outEntry, name);
 
     if (outEntry.isDirectory()) {
@@ -142,7 +151,7 @@ final class JarEntryCopier {
       }
       jarOut.closeEntry();
     } else if (usesDataDescriptor(jarEntry)) {
-      copyEntrySlow(jarOut, name, jarIn, jarEntry);
+      copyEntrySlow(jarOut, name, jarIn, jarEntry, time);
     } else {
       Closer closer = Closer.create();
       try {
@@ -178,11 +187,48 @@ final class JarEntryCopier {
     return (ZE_FLAG.get(jarEntry) & DATA_DESCRIPTOR_FLAG) != 0;
   }
 
+  private static JarEntry normalizedEntry(JarEntry jarEntry, long time) {
+    JarEntry entry = new JarEntry(jarEntry.getName());
+    entry.setMethod(jarEntry.getMethod());
+    entry.setSize(jarEntry.getSize());
+    entry.setCompressedSize(jarEntry.getCompressedSize());
+    entry.setCrc(jarEntry.getCrc());
+    entry.setComment(jarEntry.getComment());
+    entry.setExtra(withoutTimestamps(jarEntry.getExtra()));
+    entry.setTime(time);
+    return entry;
+  }
+
+  @Nullable
+  private static byte[] withoutTimestamps(@Nullable byte[] extra) {
+    if (extra == null) {
+      return null;
+    }
+    ByteArrayOutputStream kept = new ByteArrayOutputStream(extra.length);
+    int offset = 0;
+    while (offset + 4 <= extra.length) {
+      int tag = (extra[offset] & 0xff) | (extra[offset + 1] & 0xff) << 8;
+      int size = (extra[offset + 2] & 0xff) | (extra[offset + 3] & 0xff) << 8;
+      int end = Math.min(offset + 4 + size, extra.length);
+      if (tag != EXTENDED_TIMESTAMP_TAG && tag != NTFS_TAG) {
+        kept.write(extra, offset, end - offset);
+      }
+      offset = end;
+    }
+    return kept.size() == 0 ? null : kept.toByteArray();
+  }
+
   private static void copyEntrySlow(
-      JarOutputStream jarOut, String name, JarFile jarIn, JarEntry jarEntry) throws IOException {
+      JarOutputStream jarOut, String name, JarFile jarIn, JarEntry jarEntry, @Nullable Long time)
+      throws IOException {
     JarEntry outEntry = new JarEntry(name);
-    outEntry.setTime(jarEntry.getTime());
-    outEntry.setExtra(jarEntry.getExtra());
+    if (time == null) {
+      outEntry.setTime(jarEntry.getTime());
+      outEntry.setExtra(jarEntry.getExtra());
+    } else {
+      outEntry.setExtra(withoutTimestamps(jarEntry.getExtra()));
+      outEntry.setTime(time);
+    }
     outEntry.setComment(jarEntry.getComment());
     Closer closer = Closer.create();
     try {

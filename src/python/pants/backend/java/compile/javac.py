@@ -15,7 +15,6 @@ from pants.backend.java.dependency_inference.rules import rules as java_dep_infe
 from pants.backend.java.subsystems.javac import JavacSubsystem
 from pants.backend.java.target_types import JavaFieldSet, JavaGeneratorFieldSet, JavaSourceField
 from pants.core.util_rules.source_files import SourceFilesRequest, determine_source_files
-from pants.core.util_rules.system_binaries import BashBinary, ZipBinary
 from pants.engine.fs import EMPTY_DIGEST, CreateDigest, Directory, MergeDigests
 from pants.engine.intrinsics import (
     create_digest,
@@ -23,10 +22,10 @@ from pants.engine.intrinsics import (
     execute_process,
     merge_digests,
 )
-from pants.engine.process import Process, execute_process_or_raise
 from pants.engine.rules import collect_rules, concurrently, implicitly, rule
 from pants.engine.target import CoarsenedTarget, SourcesField
 from pants.engine.unions import UnionRule
+from pants.jvm import intermediate_jar
 from pants.jvm.classpath import Classpath
 from pants.jvm.compile import (
     ClasspathDependenciesRequest,
@@ -39,9 +38,8 @@ from pants.jvm.compile import (
     compile_classpath_entries,
 )
 from pants.jvm.compile import rules as jvm_compile_rules
+from pants.jvm.intermediate_jar import IntermediateJarRequest, build_intermediate_jar
 from pants.jvm.jdk_rules import JdkRequest, JvmProcess, prepare_jdk_environment
-from pants.jvm.strip_jar.strip_jar import StripJarRequest, strip_jar
-from pants.jvm.subsystems import JvmSubsystem
 from pants.util.logging import LogLevel
 
 logger = logging.getLogger(__name__)
@@ -58,10 +56,7 @@ def compute_output_jar_filename(ctgt: CoarsenedTarget) -> str:
 
 @rule(desc="Compile with javac")
 async def compile_java_source(
-    bash: BashBinary,
     javac: JavacSubsystem,
-    zip_binary: ZipBinary,
-    jvm: JvmSubsystem,
     request: CompileJavaSourceRequest,
 ) -> FallibleClasspathEntry:
     # Request the component's direct dependency classpath, and additionally any prerequisite.
@@ -199,36 +194,21 @@ async def compile_java_source(
     output_file = compute_output_jar_filename(request.component)
     output_files: tuple[str, ...] = (output_file,)
     if output_snapshot.files:
-        jar_result = await execute_process_or_raise(
-            **implicitly(
-                Process(
-                    argv=[
-                        bash.path,
-                        "-c",
-                        " ".join(
-                            ["cd", dest_dir, ";", zip_binary.path, "-r", f"../{output_file}", "."]
-                        ),
-                    ],
-                    input_digest=compile_result.output_digest,
-                    output_files=output_files,
-                    description=f"Capture outputs of {request.component} for javac",
-                    level=LogLevel.TRACE,
-                    cache_scope=jvm.intermediate_jar_cache_scope,
-                    remote_cache_speculation_delay_millis=jvm.intermediate_jars_remote_cache_speculation_delay,
-                )
-            )
+        jar_output_digest = await build_intermediate_jar(
+            IntermediateJarRequest(
+                compile_result.output_digest,
+                dest_dir,
+                output_file,
+                f"Capture outputs of {request.component} for javac",
+            ),
+            **implicitly(),
         )
-        jar_output_digest = jar_result.output_digest
     else:
         # If there was no output, then do not create a jar file. This may occur, for example, when compiling
         # a `package-info.java` in a single partition.
         output_files = ()
         jar_output_digest = EMPTY_DIGEST
 
-    if jvm.reproducible_jars:
-        jar_output_digest = await strip_jar(
-            **implicitly(StripJarRequest(digest=jar_output_digest, filenames=output_files))
-        )
     output_classpath = ClasspathEntry(
         jar_output_digest,
         output_files,
@@ -248,5 +228,6 @@ def rules():
         *collect_rules(),
         *java_dep_inference_rules(),
         *jvm_compile_rules(),
+        *intermediate_jar.rules(),
         UnionRule(ClasspathEntryRequest, CompileJavaSourceRequest),
     ]

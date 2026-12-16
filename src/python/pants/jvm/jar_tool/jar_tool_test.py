@@ -3,6 +3,13 @@
 
 from __future__ import annotations
 
+import calendar
+import hashlib
+import io
+import struct
+import zipfile
+from collections.abc import Mapping, Sequence
+
 import pytest
 
 from pants.backend.java.dependency_inference.rules import rules as java_dep_inf_rules
@@ -102,3 +109,148 @@ def test_pack_files_into_jar(rule_runner: RuleRunner) -> None:
     jar_snapshot = rule_runner.request(Snapshot, [jar_extracted.digest])
     assert len(jar_snapshot.files) == 2
     assert file_jar_location in jar_snapshot.files
+
+
+_EXTENDED_TIMESTAMP_TAG = 0x5455
+_NTFS_TAG = 0x000A
+_DATA_DESCRIPTOR_FLAG = 0x08
+_NORMALIZED_TIME = (2000, 1, 1, 0, 0, 0)
+_INPUT_TIME = (2015, 6, 1, 12, 30, 10)
+_MORE_JARS_THAN_KEPT_OPEN = 70
+_LIB_JARS = [f"lib{index}.jar" for index in range(_MORE_JARS_THAN_KEPT_OPEN)]
+
+
+class _Unseekable:
+    def __init__(self, sink: io.BytesIO) -> None:
+        self._sink = sink
+
+    def write(self, data: bytes) -> int:
+        return self._sink.write(data)
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def _jar(
+    entries: Mapping[str, bytes],
+    date_time: tuple[int, int, int, int, int, int],
+    data_descriptors: bool,
+) -> bytes:
+    unix_time = calendar.timegm(date_time)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(_Unseekable(buffer) if data_descriptors else buffer, "w") as jar:
+        for index, (name, content) in enumerate(entries.items()):
+            info = zipfile.ZipInfo(name, date_time=date_time)
+            info.compress_type = zipfile.ZIP_DEFLATED if index % 2 else zipfile.ZIP_STORED
+            extended_timestamp = struct.pack("<HHBI", _EXTENDED_TIMESTAMP_TAG, 5, 1, unix_time)
+            ntfs_time = unix_time * 10_000_000 + 116_444_736_000_000_000
+            ntfs = struct.pack("<HHIHH3Q", _NTFS_TAG, 32, 0, 1, 24, ntfs_time, ntfs_time, ntfs_time)
+            info.extra = extended_timestamp + ntfs
+            jar.writestr(info, content)
+    return buffer.getvalue()
+
+
+def _lib_jar(index: int, date_time: tuple[int, int, int, int, int, int]) -> bytes:
+    return _jar(
+        {
+            f"z/Lib{index}.class": f"z{index}".encode() * 50,
+            f"a/Lib{index}.class": f"a{index}".encode() * 50,
+            f"a/Lib{index}.txt": f"t{index}".encode() * 50,
+        },
+        date_time,
+        data_descriptors=index % 3 == 0,
+    )
+
+
+def _input_digest(
+    rule_runner: RuleRunner,
+    date_time: tuple[int, int, int, int, int, int] = _INPUT_TIME,
+) -> Digest:
+    return rule_runner.request(
+        Digest,
+        [
+            CreateDigest(
+                [
+                    *(
+                        FileContent(name, _lib_jar(index, date_time))
+                        for index, name in enumerate(_LIB_JARS)
+                    ),
+                    FileContent("file.txt", b"Sample content"),
+                ]
+            )
+        ],
+    )
+
+
+def _run_jar_tool(rule_runner: RuleRunner, request: JarToolRequest) -> bytes:
+    (jar,) = rule_runner.request(DigestContents, [rule_runner.request(Digest, [request])])
+    return jar.content
+
+
+def _normalized_request(digest: Digest, jars: Sequence[str]) -> JarToolRequest:
+    return JarToolRequest(
+        jar_name="test.jar",
+        digest=digest,
+        main_class="com.example.Main",
+        jars=jars,
+        file_mappings={"file.txt": "newpath/file.txt"},
+        compress=True,
+        normalize=True,
+    )
+
+
+def _entries(content: bytes) -> list[zipfile.ZipInfo]:
+    with zipfile.ZipFile(io.BytesIO(content)) as jar:
+        return jar.infolist()
+
+
+@maybe_skip_jdk_test
+def test_normalize_is_reproducible(rule_runner: RuleRunner) -> None:
+    assert all(
+        info.flag_bits & _DATA_DESCRIPTOR_FLAG for info in _entries(_lib_jar(0, _INPUT_TIME))
+    )
+    digest = _input_digest(rule_runner)
+    first = _run_jar_tool(rule_runner, _normalized_request(digest, _LIB_JARS))
+    second = _run_jar_tool(
+        rule_runner,
+        _normalized_request(
+            _input_digest(rule_runner, (2021, 3, 4, 5, 6, 8)),
+            list(reversed(_LIB_JARS)),
+        ),
+    )
+    assert hashlib.sha256(first).hexdigest() == hashlib.sha256(second).hexdigest()
+
+    names = [
+        "newpath/file.txt",
+        *(
+            name
+            for index in range(_MORE_JARS_THAN_KEPT_OPEN)
+            for name in (f"z/Lib{index}.class", f"a/Lib{index}.class", f"a/Lib{index}.txt")
+        ),
+    ]
+    normalized = _entries(first)
+    assert [info.filename for info in normalized] == [
+        "META-INF/",
+        "META-INF/MANIFEST.MF",
+        *sorted([*names, "a/", "newpath/", "z/"]),
+    ]
+    assert {info.date_time for info in normalized} == {_NORMALIZED_TIME}
+
+    unnormalized = {
+        info.filename: info
+        for info in _entries(
+            _run_jar_tool(
+                rule_runner,
+                JarToolRequest(
+                    jar_name="test.jar",
+                    digest=digest,
+                    main_class="com.example.Main",
+                    jars=_LIB_JARS,
+                ),
+            )
+        )
+    }
+    assert unnormalized["z/Lib1.class"].date_time == _INPUT_TIME

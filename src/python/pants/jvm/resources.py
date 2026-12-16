@@ -3,21 +3,18 @@
 
 import itertools
 import logging
-import shlex
-from itertools import chain
-from pathlib import Path
 
 from pants.core.target_types import ResourcesFieldSet, ResourcesGeneratorFieldSet
 from pants.core.util_rules import stripped_source_files
 from pants.core.util_rules.source_files import SourceFilesRequest
 from pants.core.util_rules.stripped_source_files import strip_source_roots
-from pants.core.util_rules.system_binaries import BashBinary, TouchBinary, ZipBinary
+from pants.engine.fs import AddPrefix
 from pants.engine.internals.selectors import concurrently
-from pants.engine.process import Process, execute_process_or_raise
+from pants.engine.intrinsics import add_prefix
 from pants.engine.rules import collect_rules, implicitly, rule
 from pants.engine.target import SourcesField
 from pants.engine.unions import UnionRule
-from pants.jvm import compile
+from pants.jvm import compile, intermediate_jar
 from pants.jvm.compile import (
     ClasspathDependenciesRequest,
     ClasspathEntry,
@@ -28,9 +25,7 @@ from pants.jvm.compile import (
     FallibleClasspathEntry,
     compile_classpath_entries,
 )
-from pants.jvm.strip_jar.strip_jar import StripJarRequest, strip_jar
-from pants.jvm.subsystems import JvmSubsystem
-from pants.util.logging import LogLevel
+from pants.jvm.intermediate_jar import IntermediateJarRequest, build_intermediate_jar
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +39,6 @@ class JvmResourcesRequest(ClasspathEntryRequest):
 
 @rule(desc="Assemble resources")
 async def assemble_resources_jar(
-    zip: ZipBinary,
-    bash: BashBinary,
-    touch: TouchBinary,
-    jvm: JvmSubsystem,
     request: JvmResourcesRequest,
 ) -> FallibleClasspathEntry:
     # Request the component's direct dependency classpath, and additionally any prerequisite.
@@ -83,51 +74,17 @@ async def assemble_resources_jar(
     output_filename = f"{request.component.representative.address.path_safe_spec}.resources.jar"
     output_files = [output_filename]
 
-    # #16231: Valid JAR files need the directories of each resource file as well as the files
-    # themselves.
-
-    paths = {Path(filename) for filename in source_files.snapshot.files}
-    directories = {parent for path in paths for parent in path.parents}
-    input_files = {str(path) for path in chain(paths, directories)}
-
-    resources_jar_input_digest = source_files.snapshot.digest
-
-    input_filenames = shlex.join(sorted(input_files))
-
-    resources_jar_result = await execute_process_or_raise(
-        **implicitly(
-            Process(
-                argv=[
-                    bash.path,
-                    "-c",
-                    " ".join(
-                        [
-                            "TZ=UTC",
-                            touch.path,
-                            "-t 198001010000.00",
-                            input_filenames,
-                            "&&",
-                            "TZ=UTC",
-                            zip.path,
-                            "-oX",
-                            output_filename,
-                            input_filenames,
-                        ]
-                    ),
-                ],
-                description=f"Build resources JAR for {request.component}",
-                input_digest=resources_jar_input_digest,
-                output_files=output_files,
-                level=LogLevel.DEBUG,
-            )
-        )
+    resources_dir = "__resources"
+    output_digest = await build_intermediate_jar(
+        IntermediateJarRequest(
+            await add_prefix(AddPrefix(source_files.snapshot.digest, resources_dir)),
+            resources_dir,
+            output_filename,
+            f"Build resources JAR for {request.component}",
+            resources=True,
+        ),
+        **implicitly(),
     )
-
-    output_digest = resources_jar_result.output_digest
-    if jvm.reproducible_jars:
-        output_digest = await strip_jar(
-            **implicitly(StripJarRequest(output_digest, tuple(output_files)))
-        )
 
     cpe = ClasspathEntry(output_digest, output_files, exports=direct_dependency_classpath_entries)
 
@@ -138,6 +95,7 @@ def rules():
     return [
         *collect_rules(),
         *compile.rules(),
+        *intermediate_jar.rules(),
         *stripped_source_files.rules(),
         UnionRule(ClasspathEntryRequest, JvmResourcesRequest),
     ]
