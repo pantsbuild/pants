@@ -1330,7 +1330,10 @@ class BootstrapOptions:
             {cache_instructions}
             """
         ),
-        default=tempfile.gettempdir(),
+        # A sandbox isn't really a cache, but this puts its on the same fs as the local store
+        # so that it can be populated by hardlinking. The "tmp" prefix will emphasize the
+        # temporary nature of these dirs.
+        default=os.path.join(get_pants_cachedir(), "tmp", "sandboxes"),
         default_help_repr="<tmp_dir>",
     )
     local_cache = BoolOption(
