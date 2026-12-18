@@ -6,7 +6,7 @@
 See https://github.com/astral-sh/ty for details.
 """
 
-from collection import Iterable 
+from collections.abc import Iterable
 
 from pants.backend.python.typecheck.ty import rules as ty_rules
 from pants.backend.python.typecheck.ty import skip_field

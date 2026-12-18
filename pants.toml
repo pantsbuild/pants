@@ -29,7 +29,6 @@ backend_packages.add = [
   "pants.backend.experimental.python.lint.ruff.check",
   "pants.backend.experimental.python.lint.ruff.format",
   "pants.backend.experimental.python.packaging.pyoxidizer",
-  "pants.backend.experimental.python.typecheck.ty",
   "pants.backend.experimental.scala",
   "pants.backend.experimental.scala.lint.scalafmt",
   "pants.backend.experimental.scala.lint.scalafix",

@@ -8,14 +8,14 @@ import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from pants.backend.python.typecheck.ty.skip_field import SkipTyField
-from pants.backend.python.typecheck.ty.subsystems import Ty
 from pants.backend.python.subsystems.setup import PythonSetup
 from pants.backend.python.target_types import (
     InterpreterConstraintsField,
     PythonResolveField,
     PythonSourceField,
 )
+from pants.backend.python.typecheck.ty.skip_field import SkipTyField
+from pants.backend.python.typecheck.ty.subsystem import Ty
 from pants.backend.python.util_rules import pex_from_targets
 from pants.backend.python.util_rules.interpreter_constraints import (
     InterpreterConstraints,
