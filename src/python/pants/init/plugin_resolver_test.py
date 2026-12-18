@@ -186,6 +186,7 @@ def plugin_resolution(
     available_distributions: Sequence[Plugin] = (),
     inherit_existing_constraints: bool = False,
     use_pypi: bool = False,
+    re_resolve_without_repo: bool = False,
 ):
     @contextmanager
     def provide_chroot(existing: str | None) -> Generator[tuple[str, bool]]:
@@ -290,6 +291,9 @@ def plugin_resolution(
             inherit_existing_constraints=inherit_existing_constraints,
         )
         plugin_paths = plugin_resolver.resolve(options_bootstrapper, complete_env, requirements)
+        if re_resolve_without_repo:
+            safe_rmtree(repo_dir)
+            plugin_paths = plugin_resolver.resolve(options_bootstrapper, complete_env, requirements)
 
         for plugin_path in plugin_paths:
             assert Path(os.path.realpath(cache_dir)) in Path(os.path.realpath(plugin_path)).parents
@@ -345,6 +349,16 @@ def test_exact_requirements(rule_runner: RuleRunner, sdist: bool) -> None:
         ) as results2:
             plugin_paths2, _, _, _ = results2
             assert plugin_paths1 == plugin_paths2
+
+
+def test_re_resolve_ignores_loaded_plugins(rule_runner: RuleRunner) -> None:
+    with plugin_resolution(
+        rule_runner,
+        plugins=[Plugin("jake", "1.2.3")],
+        inherit_existing_constraints=True,
+        re_resolve_without_repo=True,
+    ):
+        assert importlib.metadata.distribution("jake").version == "1.2.3"
 
 
 def test_range_deps(rule_runner: RuleRunner) -> None:

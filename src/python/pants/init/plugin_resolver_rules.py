@@ -32,7 +32,7 @@ async def resolve_plugins(
 
     requirements = PexRequirements(
         req_strings_or_addrs=req_strings,
-        constraints_strings=(str(constraint) for constraint in request.constraints),
+        constraints_strings=request.constraints,
         description_of_origin="configured Pants plugins",
     )
     if not requirements:

@@ -3,15 +3,12 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import logging
 import site
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
-
-from packaging.requirements import Requirement
 
 from pants.core.environments.rules import determine_bootstrap_environment
 from pants.engine.collection import DeduplicatedCollection
@@ -35,7 +32,7 @@ class PluginsRequest:
     interpreter_constraints: InterpreterConstraints | None
     # Requirement constraints to resolve with. If plugins will be loaded into the global working_set
     # (i.e., onto the `sys.path`), then these should be the current contents of the working_set.
-    constraints: tuple[Requirement, ...]
+    constraints: tuple[str, ...]
     # Backend requirements to resolve
     requirements: tuple[str, ...]
 
@@ -61,6 +58,7 @@ class PluginResolver:
         self._scheduler_instance: BootstrapScheduler | None = None
         self._interpreter_constraints = interpreter_constraints
         self._inherit_existing_constraints = inherit_existing_constraints
+        self._existing_constraints: tuple[str, ...] | None = None
 
     @property
     def _scheduler(self) -> BootstrapScheduler:
@@ -81,16 +79,9 @@ class PluginResolver:
         if not configured_plugins and not requirements:
             return []
 
-        def to_requirement(d):
-            return f"{d.name}=={d.version}"
-
-        distributions: list[importlib.metadata.Distribution] = []
-        if self._inherit_existing_constraints:
-            distributions = list(find_matching_distributions(None))
-
         request = PluginsRequest(
             self._interpreter_constraints,
-            tuple(to_requirement(dist) for dist in distributions),
+            self._constraints_from_working_set(),
             tuple(requirements),
         )
 
@@ -103,6 +94,17 @@ class PluginResolver:
                 result.append(resolved_plugin_location)
 
         return result
+
+    def _constraints_from_working_set(self) -> tuple[str, ...]:
+        if not self._inherit_existing_constraints:
+            return ()
+        # Read once: after the first resolve the working set also holds the plugins themselves, and
+        # constraining on them would bust the resolve cache and pin stale plugin versions.
+        if self._existing_constraints is None:
+            self._existing_constraints = tuple(
+                f"{dist.name}=={dist.version}" for dist in find_matching_distributions(None)
+            )
+        return self._existing_constraints
 
     def _resolve_plugins(
         self,
