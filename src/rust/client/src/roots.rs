@@ -203,7 +203,8 @@ async fn try_list_roots(
         let walked = tokio::task::spawn_blocking(move || walk(&root, &ignorer))
             .await
             .map_err(|e| e.to_string())??;
-        if walked.links.len() > MAX_SYMLINKS {
+        // `Pattern::escape` leaves a leading `!`, which would turn the link's globs into excludes.
+        if walked.links.len() > MAX_SYMLINKS || walked.links.iter().any(|l| l.starts_with('!')) {
             return Ok(None);
         }
         marker_paths.files.extend(
@@ -688,6 +689,14 @@ mod tests {
         std::fs::write(dir.path().join("app/[id]/M"), "").unwrap();
         let markers = "--source-marker-filenames=['M']";
         assert_eq!(list(&["roots", no_patterns, markers]).await, None);
+
+        std::fs::remove_dir_all(dir.path().join("app")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a", dir.path().join("!x")).unwrap();
+            assert_eq!(list(&["roots"]).await, None);
+            std::fs::remove_file(dir.path().join("!x")).unwrap();
+        }
 
         std::fs::write(dir.path().join("pants.toml"), "[GLOBAL]\nloop = true\n").unwrap();
         assert_eq!(list(&["roots"]).await, None);
