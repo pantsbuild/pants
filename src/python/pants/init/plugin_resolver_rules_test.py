@@ -182,9 +182,7 @@ def test_uv_plugins_script_failed_force_keeps_the_published_venv(harness: Script
     assert harness.uv_calls() == ["venv", "pip", "venv", "pip"]
 
 
-def test_uv_plugins_script_force_keeps_the_current_and_previous_generations(
-    harness: ScriptHarness,
-) -> None:
+def test_uv_plugins_script_force_keeps_replaced_generations(harness: ScriptHarness) -> None:
     python = harness.interpreter("py")
     link = harness.sandbox / _UV_PLUGINS_CACHE_DIR / "key"
     assert harness.run(python).returncode == 0
@@ -194,7 +192,7 @@ def test_uv_plugins_script_force_keeps_the_current_and_previous_generations(
     assert harness.run(python, force=True).returncode == 0
     third = link.resolve()
     assert len({first, second, third}) == 3
-    assert harness.generations() == sorted([second, third])
+    assert harness.generations() == sorted([first, second, third])
 
 
 def test_uv_plugins_script_passes_the_ca_bundle(harness: ScriptHarness) -> None:

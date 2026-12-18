@@ -62,20 +62,13 @@ _UV_PLUGINS_CERTS_DIR = "certs"
 _NEW_GENERATION = "import sys, tempfile; print(tempfile.mkdtemp('.venv', sys.argv[1]))"
 
 # Swaps the link in one rename, so a reader sees the old venv or the new one and never neither.
-# Readers load plugins from the generation the link named when they started, so the one being
-# replaced is kept for any that are still running; older generations are deleted.
+# Replaced generations are not deleted: a running Pants may still import plugins from one.
 _PUBLISH_GENERATION = dedent(
     """\
-    import os, shutil, sys
+    import os, sys
     generation, link = sys.argv[1:]
-    previous = os.path.realpath(link) if os.path.lexists(link) else None
     os.symlink(generation, f"{generation}.link")
     os.replace(f"{generation}.link", link)
-    cache_root, prefix = os.path.split(link)
-    for name in os.listdir(cache_root):
-        path = os.path.join(cache_root, name)
-        if name.startswith(f"{prefix}.") and name.endswith(".venv") and path not in (generation, previous):
-            shutil.rmtree(path, ignore_errors=True)
     """
 )
 
