@@ -41,6 +41,10 @@ const IGNORED_PANTS_DIRS: [(&str, &str); 3] = [
 
 const DEFAULT_LINE_SEP: &str = "\\n";
 
+/// Each symlink costs a glob expansion that rescans its ancestors; past this many, Python's
+/// memoized expansion is faster.
+const MAX_SYMLINKS: usize = 100;
+
 const LOG_LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
 
 /// Global flags Python accepts before the goal that feed the listing or cannot change it.
@@ -82,7 +86,7 @@ fn flags_are_understood(args: &[String]) -> bool {
         let key = arg.split_once('=').map_or(arg.as_str(), |(key, _)| key);
         SCOPED_FLAGS.contains(&key)
             || (!after_goal
-                && (GLOBAL_FLAGS.contains(&key) || key == "--level" || is_level_switch(key)))
+                && (GLOBAL_FLAGS.contains(&key) || key == "--level" || is_level_switch(arg)))
     })
 }
 
@@ -107,13 +111,8 @@ async fn list_roots_with_env(
     if !args.iter().any(|arg| arg == GOAL_NAME) || !flags_are_understood(args) {
         return None;
     }
-    match try_list_roots(build_root, args, env).await {
-        Ok(roots) => roots,
-        Err(err) => {
-            log::debug!("Not listing source roots natively: {err}");
-            None
-        }
-    }
+    // Any error defers to Python, which reports it in its own words.
+    try_list_roots(build_root, args, env).await.ok().flatten()
 }
 
 async fn try_list_roots(
@@ -148,6 +147,7 @@ async fn try_list_roots(
         return Ok(None);
     }
     if parser.parse_bool(&option_id!("pants", "ng"), false)?.value
+        || parser.parse_bool(&option_id!("loop"), false)?.value
         || parser
             .parse_string_optional(&option_id!(["roots"], "output", "file"), None)?
             .value
@@ -177,7 +177,7 @@ async fn try_list_roots(
     // markers as globs, which the literal name matching below does not.
     if marker_filenames
         .iter()
-        .any(|m| m.is_empty() || m.contains(['/', '*', '!', '?', '[']))
+        .any(|m| m.is_empty() || m == "." || m == ".." || m.contains(['/', '*', '!', '?', '[']))
     {
         return Ok(None);
     }
@@ -211,25 +211,29 @@ async fn try_list_roots(
         if walks_everything {
             pattern_paths.dirs.extend(walked.dirs);
         }
+        if walked.links.len() > MAX_SYMLINKS {
+            return Ok(None);
+        }
+        let mut link_marker_globs = Vec::new();
+        let mut link_dir_globs = Vec::new();
         for link in walked.links {
             let escaped = glob::Pattern::escape(&link);
-            let mut link_marker_globs: Vec<String> = markers
-                .iter()
-                .map(|m| format!("{escaped}/**/{m}"))
-                .collect();
+            link_marker_globs.extend(markers.iter().map(|m| format!("{escaped}/**/{m}")));
             if markers.contains(file_name(&link)) {
                 link_marker_globs.push(escaped.clone());
             }
-            marker_paths
-                .files
-                .extend(expand(&fs, link_marker_globs).await?.files);
             if walks_everything {
-                let link_dirs = vec![escaped.clone(), format!("{escaped}/**")];
-                pattern_paths
-                    .dirs
-                    .extend(expand(&fs, link_dirs).await?.dirs);
+                link_dir_globs.push(format!("{escaped}/**"));
+                link_dir_globs.push(escaped);
             }
         }
+        // One expansion per kind, not per link, so the engine scans the links concurrently.
+        marker_paths
+            .files
+            .extend(expand(&fs, link_marker_globs).await?.files);
+        pattern_paths
+            .dirs
+            .extend(expand(&fs, link_dir_globs).await?.dirs);
     }
 
     let marker_dirs: HashSet<String> = marker_paths
@@ -239,8 +243,10 @@ async fn try_list_roots(
         .collect();
     let mut resolver = RootResolver {
         matcher,
+        has_markers: !markers.is_empty(),
         marker_dirs,
         resolved: HashMap::new(),
+        globbed_a_path: false,
     };
     let roots: BTreeSet<String> = pattern_paths
         .dirs
@@ -248,6 +254,9 @@ async fn try_list_roots(
         .chain(marker_paths.files.iter())
         .filter_map(|path| resolver.resolve(path))
         .collect();
+    if resolver.globbed_a_path {
+        return Ok(None);
+    }
     Ok(Some(roots.into_iter().collect()))
 }
 
@@ -470,6 +479,11 @@ impl RootPatternMatcher {
             if segments.contains(&"..") || (segments.is_empty() && !anchored) {
                 return None;
             }
+            // Python matches against `/` plus the path, so a leading class like `[!x]` can match
+            // that `/`, which this matcher never sees.
+            if !anchored && segments[0].contains('[') {
+                return None;
+            }
             let globs = segments
                 .into_iter()
                 .map(|s| glob::Pattern::new(if s == "**" { "*" } else { s }).ok())
@@ -509,8 +523,12 @@ impl RootPatternMatcher {
 /// matches a pattern or directly contains a marker file.
 struct RootResolver {
     matcher: RootPatternMatcher,
+    has_markers: bool,
     marker_dirs: HashSet<String>,
     resolved: HashMap<String, Option<String>>,
+    /// Set when Python would read a path as a glob while looking for markers in it, which the
+    /// literal `marker_dirs` lookup cannot reproduce.
+    globbed_a_path: bool,
 }
 
 impl RootResolver {
@@ -518,7 +536,14 @@ impl RootResolver {
         if let Some(root) = self.resolved.get(path) {
             return root.clone();
         }
-        let root = if self.matcher.matches(path) || self.marker_dirs.contains(path) {
+        let matches_pattern = self.matcher.matches(path);
+        if !matches_pattern
+            && self.has_markers
+            && (path.contains(['*', '?', '[']) || path.starts_with('!'))
+        {
+            self.globbed_a_path = true;
+        }
+        let root = if matches_pattern || self.marker_dirs.contains(path) {
             Some(path.to_owned())
         } else if path == "." {
             None
@@ -569,14 +594,17 @@ mod tests {
     fn invalid_patterns_decline() {
         assert!(RootPatternMatcher::new(&["src/../x".to_owned()]).is_none());
         assert!(RootPatternMatcher::new(&["".to_owned()]).is_none());
+        assert!(RootPatternMatcher::new(&["[!x]/src".to_owned()]).is_none());
     }
 
     #[test]
     fn resolves_to_nearest_root() {
         let mut resolver = RootResolver {
             matcher: matcher(&["/"]),
+            has_markers: true,
             marker_dirs: HashSet::from(["a/b".to_owned()]),
             resolved: HashMap::new(),
+            globbed_a_path: false,
         };
         assert_eq!(resolver.resolve("a/b/c"), Some("a/b".to_owned()));
         assert_eq!(resolver.resolve("a"), Some(".".to_owned()));
@@ -602,6 +630,7 @@ mod tests {
             "-ldebug",
             "roots"
         ])));
+        assert!(flags_are_understood(&args(&["-l=debug", "roots"])));
         assert!(flags_are_understood(&args(&[
             "--pants-ignore=['/x/']",
             "roots",
@@ -640,10 +669,58 @@ mod tests {
         assert_eq!(list(&["roots"]).await, Some(vec![".".to_owned()]));
         assert_eq!(list(&["--level=bogus", "roots"]).await, None);
         assert_eq!(list(&["--pantsd=maybe", "roots"]).await, None);
-        let glob_marker = "--source-marker-filenames=['?']";
+        let no_patterns = "--source-root-patterns=[]";
+        for markers in ["['?']", "['.']", "['..']"] {
+            let markers = format!("--source-marker-filenames={markers}");
+            assert_eq!(list(&["roots", no_patterns, &markers]).await, None);
+        }
+
+        // Python reads `app/[id]/M` as a glob when it looks for the marker there.
+        std::fs::create_dir_all(dir.path().join("app/[id]")).unwrap();
+        std::fs::write(dir.path().join("app/[id]/M"), "").unwrap();
+        let markers = "--source-marker-filenames=['M']";
+        assert_eq!(list(&["roots", no_patterns, markers]).await, None);
+
+        std::fs::write(dir.path().join("pants.toml"), "[GLOBAL]\nloop = true\n").unwrap();
+        assert_eq!(list(&["roots"]).await, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn walks_like_python() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for d in ["a", "ignored", ".hidden", "dist", "src/python/x"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for f in [
+            "pants.toml",
+            "a/M",
+            "ignored/M",
+            ".hidden/M",
+            "dist/M",
+            "src/python/x/f",
+        ] {
+            std::fs::write(root.join(f), "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        std::os::unix::fs::symlink("a", root.join("link")).unwrap();
+        let build_root = BuildRoot::for_path(root.to_owned());
+        let list = async |a: &[&str]| {
+            let env = options::Env::new(std::collections::BTreeMap::new());
+            list_roots_with_env(&build_root, &args(a), env).await
+        };
+        let markers = "--source-marker-filenames=['M']";
+
+        // Expected values are Python's output for this layout.
+        let owned = |roots: &[&str]| Some(roots.iter().map(|r| r.to_string()).collect());
         assert_eq!(
-            list(&["roots", "--source-root-patterns=[]", glob_marker]).await,
-            None
+            list(&["roots", markers]).await,
+            owned(&["a", "link", "src", "src/python"])
+        );
+        assert_eq!(
+            list(&["roots", markers, "--source-root-patterns=[]"]).await,
+            owned(&["a", "link"])
         );
     }
 }
