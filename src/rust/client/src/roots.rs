@@ -41,6 +41,8 @@ const IGNORED_PANTS_DIRS: [(&str, &str); 3] = [
 
 const DEFAULT_LINE_SEP: &str = "\\n";
 
+const LOG_LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
+
 /// Global flags Python accepts before the goal that feed the listing or cannot change it.
 const GLOBAL_FLAGS: [&str; 18] = [
     "--pants-ignore",
@@ -88,7 +90,7 @@ fn is_level_switch(arg: &str) -> bool {
     matches!(
         arg.strip_prefix("-l")
             .map(|l| l.strip_prefix('=').unwrap_or(l)),
-        Some("trace" | "debug" | "info" | "warn" | "error")
+        Some(level) if LOG_LEVELS.contains(&level)
     )
 }
 
@@ -149,6 +151,7 @@ async fn try_list_roots(
     {
         return Ok(None);
     }
+    validate_ignored_options(&parser)?;
 
     let root_patterns = parser
         .parse_string_list(
@@ -162,10 +165,11 @@ async fn try_list_roots(
     let Some(matcher) = RootPatternMatcher::new(&root_patterns) else {
         return Ok(None);
     };
-    // Python raises for these, and its error message is the one users should see.
+    // Python raises for the first three, and its error is the one users should see. It expands
+    // markers as globs, which the literal name matching below does not.
     if marker_filenames
         .iter()
-        .any(|m| m.is_empty() || m.contains(['/', '*', '!']))
+        .any(|m| m.is_empty() || m.contains(['/', '*', '!', '?', '[']))
     {
         return Ok(None);
     }
@@ -237,6 +241,27 @@ async fn try_list_roots(
         .filter_map(|path| resolver.resolve(path))
         .collect();
     Ok(Some(roots.into_iter().collect()))
+}
+
+/// Parses the accepted options that do not affect the listing, so an invalid value from any
+/// source defers to Python, which reports it.
+fn validate_ignored_options(parser: &OptionParser) -> Result<(), String> {
+    for id in [
+        option_id!("pantsd"),
+        option_id!("pantsrc"),
+        option_id!("verify", "config"),
+        option_id!("dynamic", "ui"),
+        option_id!("colors"),
+    ] {
+        parser.parse_bool(&id, true)?;
+    }
+    let level = parser
+        .parse_string(&option_id!(-'l', "level"), "info")?
+        .value;
+    if !LOG_LEVELS.contains(&level.as_str()) {
+        return Err(format!("Not a valid log level: {level}"));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -586,5 +611,23 @@ mod tests {
         assert!(!flags_are_understood(&args(&["roots", "--help"])));
         assert!(!flags_are_understood(&args(&["-v", "roots"])));
         assert!(!flags_are_understood(&args(&["--no-such-flag", "roots"])));
+    }
+
+    #[tokio::test]
+    async fn declines_what_python_handles_differently() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("pants.toml"), "").unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        let build_root = BuildRoot::for_path(dir.path().to_owned());
+        let list = async |a: &[&str]| list_roots(&build_root, &args(a)).await;
+
+        assert_eq!(list(&["roots"]).await, Some(vec![".".to_owned()]));
+        assert_eq!(list(&["--level=bogus", "roots"]).await, None);
+        assert_eq!(list(&["--pantsd=maybe", "roots"]).await, None);
+        let glob_marker = "--source-marker-filenames=['?']";
+        assert_eq!(
+            list(&["roots", "--source-root-patterns=[]", glob_marker]).await,
+            None
+        );
     }
 }

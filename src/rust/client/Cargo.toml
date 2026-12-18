@@ -25,5 +25,8 @@ strum_macros = { workspace = true }
 task_executor = { path = "../task_executor" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-std", "io-util"] }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true
