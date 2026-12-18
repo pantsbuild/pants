@@ -803,6 +803,16 @@ async def build_pex(
                     """
                 )
             )
+        if request.complete_platforms and not requirements_setup.uv_platforms:
+            raise ValueError(
+                softwrap(
+                    f"""
+                    Cannot build a cross-platform PEX from a uv lockfile using pex complete
+                    platforms for {request.output_filename}. Set the `uv_platforms` field on
+                    the target, or `[python].resolves_to_uv_platforms`, instead.
+                    """
+                )
+            )
 
         if pex_python_setup.python is None:
             python = await find_interpreter(request.interpreter_constraints, **implicitly())

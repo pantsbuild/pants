@@ -534,6 +534,38 @@ def test_validate_entry_point_plumb(rule_runner: PythonRuleRunner) -> None:
     assert "--validate-entry-point" in validate_args
 
 
+def test_uv_platforms_plumb(rule_runner: PythonRuleRunner) -> None:
+    rule_runner.write_files(
+        {
+            "src/py/project/app.py": "print('hello')\n",
+            "src/py/project/BUILD": dedent(
+                """\
+                python_sources(name="lib")
+                pex_binary(name="default", entry_point="app.py")
+                pex_binary(
+                    name="uv",
+                    entry_point="app.py",
+                    uv_platforms=["aarch64-manylinux_2_28", "x86_64-manylinux_2_28"],
+                )
+                """
+            ),
+        }
+    )
+
+    def uv_platforms(target_name: str) -> tuple[str, ...]:
+        return rule_runner.request(
+            PexFromTargetsRequestForBuiltPackage,
+            [
+                PexBinaryFieldSet.create(
+                    rule_runner.get_target(Address("src/py/project", target_name=target_name))
+                )
+            ],
+        ).request.uv_platforms
+
+    assert uv_platforms("default") == ()
+    assert uv_platforms("uv") == ("aarch64-manylinux_2_28", "x86_64-manylinux_2_28")
+
+
 def test_validate_entry_point_end_to_end(rule_runner: PythonRuleRunner) -> None:
     rule_runner.write_files(
         {
