@@ -477,8 +477,9 @@ def test_exact_requirements_interpreter_change(rule_runner: RuleRunner, sdist: b
             assert plugin_paths_1 == plugin_paths_2
 
 
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
 def test_re_resolve_from_a_changed_repo_respects_loaded_distributions(
-    rule_runner: RuleRunner,
+    rule_runner: RuleRunner, resolver: str
 ) -> None:
     with (
         pytest.raises(ExecutionError),
@@ -488,6 +489,7 @@ def test_re_resolve_from_a_changed_repo_respects_loaded_distributions(
             requirements=["lib>=1.0.0"],
             inherit_existing_constraints=True,
             re_resolve_from_new_repo_with=[Plugin("lib", "2.0.0")],
+            resolver=resolver,
         ),
     ):
         pass

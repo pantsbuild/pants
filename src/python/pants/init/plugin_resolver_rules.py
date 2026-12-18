@@ -7,6 +7,7 @@ import hashlib
 import shlex
 import sys
 import sysconfig
+from collections.abc import Mapping
 from dataclasses import dataclass
 from textwrap import dedent  # noqa: PNT20
 
@@ -73,11 +74,20 @@ _PUBLISH_GENERATION = dedent(
 )
 
 
-def _venv_key(python_fingerprint: str, python_abi: str, input_fingerprint: str) -> str:
-    # Everything that decides what lands in the venv, and nothing from the environment: an
-    # inherited PATH differs between the machine that warmed this cache and the job reading it.
+def _venv_key(
+    python_fingerprint: str, python_abi: str, input_fingerprint: str, env: Mapping[str, str]
+) -> str:
+    # Everything that decides what lands in the venv. The environment is hashed rather than written
+    # to a keyed file because it can hold index credentials, and PATH is left out because an
+    # inherited one differs between the machine that warmed this cache and the job reading it.
     entropy = hashlib.sha256()
-    for part in (python_fingerprint, python_abi, input_fingerprint, "UV_NO_INSTALLER_METADATA"):
+    parts = (
+        python_fingerprint,
+        python_abi,
+        input_fingerprint,
+        *(f"{name}={value}" for name, value in sorted(env.items()) if name != "PATH"),
+    )
+    for part in parts:
         entropy.update(part.encode())
         entropy.update(b"\0")
     return entropy.hexdigest()
@@ -178,9 +188,16 @@ async def resolve_plugins_with_uv(
         cert_digest = await create_digest(CreateDigest((FileContent(cert, ca_certs.content),)))
         input_digest = await merge_digests(MergeDigests((keyed_digest, cert_digest)))
 
+    env = FrozenDict(
+        {
+            **uv_env.env,
+            "UV_NO_INSTALLER_METADATA": "1",
+            "UV_PYTHON_DOWNLOADS": "never",
+        }
+    )
     script = _uv_plugins_script(
         venv_key=_venv_key(
-            request.python.fingerprint, request.python_abi, keyed_digest.fingerprint
+            request.python.fingerprint, request.python_abi, keyed_digest.fingerprint, env
         ),
         uv_args=downloaded_uv.args(),
         python=request.python.path,
@@ -198,13 +215,7 @@ async def resolve_plugins_with_uv(
                 argv=(bash.path, "-c", script),
                 input_digest=input_digest,
                 description=f"Resolving plugins with uv: {', '.join(request.requirements)}",
-                env=FrozenDict(
-                    {
-                        **uv_env.env,
-                        "UV_NO_INSTALLER_METADATA": "1",
-                        "UV_PYTHON_DOWNLOADS": "never",
-                    }
-                ),
+                env=env,
                 append_only_caches={
                     **downloaded_uv.append_only_caches(),
                     _UV_PLUGINS_CACHE_NAME: _UV_PLUGINS_CACHE_DIR,

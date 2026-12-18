@@ -21,11 +21,20 @@ from pants.init.plugin_resolver_rules import (
 
 
 def test_venv_key_separates_interpreter_abis() -> None:
-    key = _venv_key("3.14.0", ".cpython-314-x86_64-linux-gnu.so", "abc")
-    assert key == _venv_key("3.14.0", ".cpython-314-x86_64-linux-gnu.so", "abc")
-    assert key != _venv_key("3.14.0", ".cpython-314t-x86_64-linux-gnu.so", "abc")
-    assert key != _venv_key("3.14.1", ".cpython-314-x86_64-linux-gnu.so", "abc")
-    assert key != _venv_key("3.14.0", ".cpython-314-x86_64-linux-gnu.so", "abd")
+    key = _venv_key("3.14.0", ".cpython-314-x86_64-linux-gnu.so", "abc", {})
+    assert key == _venv_key("3.14.0", ".cpython-314-x86_64-linux-gnu.so", "abc", {})
+    assert key != _venv_key("3.14.0", ".cpython-314t-x86_64-linux-gnu.so", "abc", {})
+    assert key != _venv_key("3.14.1", ".cpython-314-x86_64-linux-gnu.so", "abc", {})
+    assert key != _venv_key("3.14.0", ".cpython-314-x86_64-linux-gnu.so", "abd", {})
+
+
+def test_venv_key_ignores_only_path_from_the_environment() -> None:
+    def key(**env: str) -> str:
+        return _venv_key("3.14.0", ".cpython-314-x86_64-linux-gnu.so", "abc", env)
+
+    assert key(CFLAGS="-O2") == key(CFLAGS="-O2", PATH="/usr/bin")
+    assert key(CFLAGS="-O2") != key(CFLAGS="-O3")
+    assert key() != key(UV_RESOLUTION="lowest-direct")
 
 
 @dataclass(frozen=True)
