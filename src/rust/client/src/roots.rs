@@ -196,13 +196,16 @@ async fn try_list_roots(
         .collect();
     let markers: HashSet<&str> = marker_filenames.iter().map(String::as_str).collect();
 
-    let mut pattern_paths = expand(&fs, anchored_globs).await?;
+    let mut pattern_paths = Paths::default();
     let mut marker_paths = Paths::default();
     if walks_everything || !markers.is_empty() {
         let root = build_root.as_path().to_owned();
         let walked = tokio::task::spawn_blocking(move || walk(&root, &ignorer))
             .await
             .map_err(|e| e.to_string())??;
+        if walked.links.len() > MAX_SYMLINKS {
+            return Ok(None);
+        }
         marker_paths.files.extend(
             walked
                 .files
@@ -211,9 +214,6 @@ async fn try_list_roots(
         );
         if walks_everything {
             pattern_paths.dirs.extend(walked.dirs);
-        }
-        if walked.links.len() > MAX_SYMLINKS {
-            return Ok(None);
         }
         let mut link_marker_globs = Vec::new();
         let mut link_dir_globs = Vec::new();
@@ -235,6 +235,13 @@ async fn try_list_roots(
         pattern_paths
             .dirs
             .extend(expand(&fs, link_dir_globs).await?.dirs);
+    }
+    // Under `/` the walk has already found every directory these globs could, and each glob is
+    // another full-tree scan.
+    if !walks_everything {
+        pattern_paths
+            .dirs
+            .extend(expand(&fs, anchored_globs).await?.dirs);
     }
 
     let marker_dirs: HashSet<String> = marker_paths
