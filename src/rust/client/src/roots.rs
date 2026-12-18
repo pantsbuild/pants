@@ -190,10 +190,18 @@ async fn try_list_roots(
         task_executor::Executor::new(),
     )?);
     let walks_everything = root_patterns.iter().any(|p| p == "/");
-    let anchored_globs: Vec<String> = pattern_globs(&root_patterns)
-        .into_iter()
-        .filter(|g| g != "**")
-        .collect();
+    let all_globs = pattern_globs(&root_patterns);
+    // Parse even the globs the walk makes redundant, so one Python rejects still defers to it. An
+    // exclusion such as `!src/` from `/!src` would also prune the walk, which it does not model.
+    PreparedPathGlobs::create(
+        all_globs.clone(),
+        StrictGlobMatching::Ignore,
+        GlobExpansionConjunction::AnyMatch,
+    )?;
+    if all_globs.iter().any(|g| g.starts_with('!')) {
+        return Ok(None);
+    }
+    let anchored_globs: Vec<String> = all_globs.into_iter().filter(|g| g != "**").collect();
     let markers: HashSet<&str> = marker_filenames.iter().map(String::as_str).collect();
 
     let mut pattern_paths = Paths::default();
@@ -678,6 +686,10 @@ mod tests {
         assert_eq!(list(&["roots"]).await, Some(vec![".".to_owned()]));
         assert_eq!(list(&["--level=bogus", "roots"]).await, None);
         assert_eq!(list(&["--pantsd=maybe", "roots"]).await, None);
+        for patterns in ["['/', '//a']", "['/', '/!a']"] {
+            let patterns = format!("--source-root-patterns={patterns}");
+            assert_eq!(list(&["roots", &patterns]).await, None);
+        }
         let no_patterns = "--source-root-patterns=[]";
         for markers in ["['?']", "['.']", "['..']"] {
             let markers = format!("--source-marker-filenames={markers}");
