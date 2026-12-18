@@ -8,13 +8,14 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use fs::{
     GitignoreStyleExcludes, GlobExpansionConjunction, GlobMatching, PathStat, PreparedPathGlobs,
     StrictGlobMatching, SymlinkBehavior,
 };
 use options::{Args, BuildRoot, GoalInfo, OptionId, OptionParser, Scope, option_id};
+use parking_lot::Mutex;
 
 const GOAL_NAME: &str = "roots";
 
@@ -315,16 +316,16 @@ fn walk(root: &Path, ignorer: &Arc<GitignoreStyleExcludes>) -> Result<Walk, Stri
                     Ok(entry) if entry.depth() > 0 => entry,
                     Ok(_) => return ignore::WalkState::Continue,
                     Err(err) => {
-                        *error.lock().unwrap() = Some(err.to_string());
+                        *error.lock() = Some(err.to_string());
                         return ignore::WalkState::Quit;
                     }
                 };
                 let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
                 let Ok(rel) = path_string(rel) else {
-                    *error.lock().unwrap() = Some(format!("Non-UTF-8 path: {}", rel.display()));
+                    *error.lock() = Some(format!("Non-UTF-8 path: {}", rel.display()));
                     return ignore::WalkState::Quit;
                 };
-                let mut walked = walked.lock().unwrap();
+                let mut walked = walked.lock();
                 match entry.file_type() {
                     Some(t) if t.is_symlink() => walked.links.push(rel),
                     Some(t) if t.is_dir() => walked.dirs.push(rel),
@@ -334,9 +335,9 @@ fn walk(root: &Path, ignorer: &Arc<GitignoreStyleExcludes>) -> Result<Walk, Stri
                 ignore::WalkState::Continue
             })
         });
-    match error.into_inner().unwrap() {
+    match error.into_inner() {
         Some(err) => Err(err),
-        None => Ok(walked.into_inner().unwrap()),
+        None => Ok(walked.into_inner()),
     }
 }
 

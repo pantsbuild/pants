@@ -18,6 +18,7 @@ grpc_util = { path = "../grpc_util" }
 log = { workspace = true }
 nailgun = { path = "../nailgun" }
 nix = { workspace = true }
+parking_lot = { workspace = true }
 options = { path = "../options" }
 pantsd = { path = "../pantsd" }
 strum = { workspace = true }

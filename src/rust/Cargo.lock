@@ -684,6 +684,7 @@ dependencies = [
  "nix",
  "options",
  "pantsd",
+ "parking_lot 0.12.5",
  "strum",
  "strum_macros",
  "task_executor",
