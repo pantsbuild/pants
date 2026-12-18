@@ -96,10 +96,18 @@ fn is_level_switch(arg: &str) -> bool {
 
 /// The roots to print, or `None` when only a full Pants run can answer exactly as Python would.
 pub async fn list_roots(build_root: &BuildRoot, args: &[String]) -> Option<Vec<String>> {
+    list_roots_with_env(build_root, args, options::Env::capture_lossy().0).await
+}
+
+async fn list_roots_with_env(
+    build_root: &BuildRoot,
+    args: &[String],
+    env: options::Env,
+) -> Option<Vec<String>> {
     if !args.iter().any(|arg| arg == GOAL_NAME) || !flags_are_understood(args) {
         return None;
     }
-    match try_list_roots(build_root, args).await {
+    match try_list_roots(build_root, args, env).await {
         Ok(roots) => roots,
         Err(err) => {
             log::debug!("Not listing source roots natively: {err}");
@@ -111,8 +119,8 @@ pub async fn list_roots(build_root: &BuildRoot, args: &[String]) -> Option<Vec<S
 async fn try_list_roots(
     build_root: &BuildRoot,
     args: &[String],
+    env: options::Env,
 ) -> Result<Option<Vec<String>>, String> {
-    let (env, _) = options::Env::capture_lossy();
     // Only `roots` is a known goal here, so any other goal word lands in `unknown_goals` and
     // declines the fast path.
     let parser = OptionParser::new(
@@ -619,7 +627,15 @@ mod tests {
         std::fs::write(dir.path().join("pants.toml"), "").unwrap();
         std::fs::create_dir(dir.path().join("a")).unwrap();
         let build_root = BuildRoot::for_path(dir.path().to_owned());
-        let list = async |a: &[&str]| list_roots(&build_root, &args(a)).await;
+        // An empty environment, so CI's `PANTS_*` settings do not reach the parser.
+        let list = async |a: &[&str]| {
+            list_roots_with_env(
+                &build_root,
+                &args(a),
+                options::Env::new(std::collections::BTreeMap::new()),
+            )
+            .await
+        };
 
         assert_eq!(list(&["roots"]).await, Some(vec![".".to_owned()]));
         assert_eq!(list(&["--level=bogus", "roots"]).await, None);
