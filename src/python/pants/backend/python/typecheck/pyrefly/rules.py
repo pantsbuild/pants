@@ -8,14 +8,14 @@ import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from pants.backend.python.typecheck.pyrefly.skip_field import SkipPyreflyField
-from pants.backend.python.typecheck.pyrefly.subsystems import Pyrefly
 from pants.backend.python.subsystems.setup import PythonSetup
 from pants.backend.python.target_types import (
     InterpreterConstraintsField,
     PythonResolveField,
     PythonSourceField,
 )
+from pants.backend.python.typecheck.pyrefly.skip_field import SkipPyreflyField
+from pants.backend.python.typecheck.pyrefly.subsystem import Pyrefly
 from pants.backend.python.util_rules import pex_from_targets
 from pants.backend.python.util_rules.interpreter_constraints import (
     InterpreterConstraints,
@@ -108,7 +108,13 @@ async def pyrefly_typecheck_partition(
     platform: Platform,
     pex_environment: PexEnvironment,
 ) -> CheckResult:
-    pyrefly_tool, config_files, roots_sources, transitive_sources, requirements_pex = await concurrently(
+    (
+        pyrefly_tool,
+        config_files,
+        roots_sources,
+        transitive_sources,
+        requirements_pex,
+    ) = await concurrently(
         download_external_tool(pyrefly.get_request(platform)),
         find_config_file(pyrefly.config_request()),
         determine_source_files(SourceFilesRequest(fs.sources for fs in partition.field_sets)),
@@ -238,7 +244,7 @@ async def pyrefly_determine_partitions(
     )
 
 
-@rule(desc="Pyreflypecheck using Pyrefly", level=LogLevel.DEBUG)
+@rule(desc="Pyrefly typecheck using Pyrefly", level=LogLevel.DEBUG)
 async def pyrefly_typecheck(
     request: PyreflyRequest,
     pyrefly: Pyrefly,

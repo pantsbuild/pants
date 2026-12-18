@@ -21,22 +21,19 @@ from pants.util.strutil import softwrap
 class Pyrefly(TemplatedExternalTool):
     options_scope = "pyrefly"
     name = "Pyrefly"
-    help = softwrap("""A fast type checker and language server for Python (https://github.com/facebook/pyrefly).""")
+    help = softwrap(
+        """A fast type checker and language server for Python (https://github.com/facebook/pyrefly)."""
+    )
 
-    default_version = "0.47.0"
+    default_version = "1.5.3"
     default_known_versions = [
-        "0.47.0|linux_arm64|ff64d8c6191f6199423b96e1f29a9d52405fad49347880af7f9d1559c51176d3|112163992",
-        "0.47.0|linux_x86_64|0a84a30753622c0f988bbc650fe6e6307df57986cba1afea2e67e1d8c2e989fc|113266536",
-        "0.47.0|macos_arm64|494934686a7ecc2e589407bf8979795272aa8eb68abfea06f3643d6422d6ecce|22188776",
-        "0.47.0|macos_x86_64|e1d38aa61bcc4df1b9a1036db2b94ab24e24fbac53f674ef2b8e2ec326246d62|23746832",
+        "1.5.3|linux_arm64|935e4189a97ae137746fe92c4e60099a4cc3dd3c09aa4a6bb4e1ac3a48c64d2b|15917836",
+        "1.5.3|linux_x86_64|249cd42414923d4bf3df7db7f2f1d6bb7b2fd4d101389a1bf50844b10bd21f4f|17375143",
+        "1.5.3|macos_arm64|2b56872d1041d012c9cb996559035c2a33a7a08b9667e8ac456c552b385b490f|15553173",
+        "1.5.3|macos_x86_64|7063d85e94203a1469f00fbcd2b2f8a6843eefffc11245e3a529a9a84017b00a|16260401",
     ]
 
-    # TODO: Pyrefly only releases to PyPi
-    # TODO: https://github.com/facebook/pyrefly/issues/883
-    # Pulling from my super temporary repo... Uncompressed binaries - the Linux ones are > 100MB !?!?
-    default_url_template = (
-        "https://github.com/sureshjoshi/pyrefly-binaries/releases/download/{version}/pyrefly-{platform}"
-    )
+    default_url_template = "https://github.com/pyrefly-org/pyrefly/releases/download/{version}/pyrefly-{platform}.tar.gz"
 
     default_url_platform_mapping = {
         "linux_arm64": "linux-arm64",
@@ -46,7 +43,7 @@ class Pyrefly(TemplatedExternalTool):
     }
 
     def generate_exe(self, plat: Platform) -> str:
-        return f"pyrefly-{self.default_url_platform_mapping[plat.value]}"
+        return "pyrefly"
 
     skip = SkipOption("check")
     args = ArgsListOption(example="--version")
