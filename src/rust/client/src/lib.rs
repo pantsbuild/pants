@@ -4,8 +4,10 @@
 mod client;
 #[cfg(test)]
 mod client_tests;
+mod roots;
 
 pub use crate::client::execute_command;
+pub use crate::roots::list_roots;
 
 #[cfg(test)]
 mod lib_tests;

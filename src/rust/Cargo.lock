@@ -675,7 +675,10 @@ name = "client"
 version = "0.0.1"
 dependencies = [
  "env_logger",
+ "fs",
+ "glob",
  "grpc_util",
+ "ignore",
  "log",
  "nailgun",
  "nix",
@@ -683,6 +686,7 @@ dependencies = [
  "pantsd",
  "strum",
  "strum_macros",
+ "task_executor",
  "tokio",
 ]
 

@@ -3,10 +3,11 @@
 
 import os
 from collections.abc import Iterable
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 import pytest
 
+from pants.base.build_environment import get_buildroot
 from pants.engine.fs import PathGlobs, Paths
 from pants.engine.rules import QueryRule
 from pants.source.source_root import (
@@ -20,8 +21,9 @@ from pants.source.source_root import (
     get_optional_source_root,
 )
 from pants.source.source_root import rules as source_root_rules
-from pants.testutil.option_util import create_subsystem
+from pants.testutil.option_util import create_options_bootstrapper, create_subsystem
 from pants.testutil.rule_runner import RuleRunner, run_rule_with_mocks
+from pants.util.contextutil import pushd, temporary_dir
 from pants.util.frozendict import FrozenDict
 
 
@@ -311,3 +313,41 @@ def test_root_to_paths() -> None:
             SourceRoot("tests/python"): (PurePath("tests/python/foo/bar_test.py"),),
         }
     )
+
+
+def test_native_roots_defaults() -> None:
+    """The native client lists roots without Python, so it repeats these defaults.
+
+    Update the constants in `src/rust/client/src/roots.rs` along with this test.
+    """
+    assert SourceRootConfig.DEFAULT_ROOT_PATTERNS == [
+        "/",
+        "src",
+        "src/python",
+        "src/py",
+        "src/thrift",
+        "src/protobuf",
+        "src/protos",
+        "src/scala",
+        "src/java",
+    ]
+    with temporary_dir() as buildroot, pushd(buildroot):
+        Path(buildroot, "BUILDROOT").touch()
+        bootstrap_options = create_options_bootstrapper().bootstrap_options.for_global_scope()
+        dirs = {
+            name: os.path.relpath(getattr(bootstrap_options, f"pants_{name}"), get_buildroot())
+            for name in ("workdir", "distdir", "subprocessdir")
+        }
+    assert dirs == {
+        "workdir": ".pants.d/workdir",
+        "distdir": "dist",
+        "subprocessdir": ".pants.d/pids",
+    }
+    assert bootstrap_options.pants_ignore == [
+        ".*/",
+        "/dist/",
+        "__pycache__",
+        "!.semgrep/",
+        "!.github/",
+    ]
+    assert bootstrap_options.pants_ignore_use_gitignore is True

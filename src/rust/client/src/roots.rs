@@ -1,0 +1,590 @@
+// Copyright 2026 Pants project contributors (see CONTRIBUTORS.md).
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+//! Lists source roots for `pants roots` without Python or pantsd, mirroring `all_roots` in
+//! `pants/source/source_root.py`. Anything it cannot answer identically falls back to Python.
+//!
+//! The defaults below repeat Python's registrations; `test_native_roots_defaults` pins them.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use fs::{
+    GitignoreStyleExcludes, GlobExpansionConjunction, GlobMatching, PathStat, PreparedPathGlobs,
+    StrictGlobMatching, SymlinkBehavior,
+};
+use options::{Args, BuildRoot, GoalInfo, OptionId, OptionParser, Scope, option_id};
+
+const GOAL_NAME: &str = "roots";
+
+const DEFAULT_ROOT_PATTERNS: [&str; 9] = [
+    "/",
+    "src",
+    "src/python",
+    "src/py",
+    "src/thrift",
+    "src/protobuf",
+    "src/protos",
+    "src/scala",
+    "src/java",
+];
+
+const DEFAULT_PANTS_IGNORE: [&str; 5] = [".*/", "/dist/", "__pycache__", "!.semgrep/", "!.github/"];
+
+/// Pants-owned directories that are always ignored, with defaults relative to the build root.
+const IGNORED_PANTS_DIRS: [(&str, &str); 3] = [
+    ("workdir", ".pants.d/workdir"),
+    ("distdir", "dist"),
+    ("subprocessdir", ".pants.d/pids"),
+];
+
+const DEFAULT_LINE_SEP: &str = "\\n";
+
+/// Global flags Python accepts before the goal that feed the listing or cannot change it.
+const GLOBAL_FLAGS: [&str; 18] = [
+    "--pants-ignore",
+    "--pants-ignore-use-gitignore",
+    "--no-pants-ignore-use-gitignore",
+    "--pants-workdir",
+    "--pants-distdir",
+    "--pants-subprocessdir",
+    "--pants-config-files",
+    "--pantsrc",
+    "--no-pantsrc",
+    "--pantsrc-files",
+    "--pantsd",
+    "--no-pantsd",
+    "--verify-config",
+    "--no-verify-config",
+    "--dynamic-ui",
+    "--no-dynamic-ui",
+    "--colors",
+    "--no-colors",
+];
+
+/// Scope-qualified flags, which Python accepts on either side of the goal.
+const SCOPED_FLAGS: [&str; 2] = ["--source-root-patterns", "--source-marker-filenames"];
+
+/// Whether every flag is one this module accounts for, in a position where Python accepts it.
+fn flags_are_understood(args: &[String]) -> bool {
+    let mut after_goal = false;
+    args.iter().all(|arg| {
+        if arg == GOAL_NAME {
+            after_goal = true;
+            return true;
+        }
+        if !arg.starts_with('-') {
+            return true;
+        }
+        let key = arg.split_once('=').map_or(arg.as_str(), |(key, _)| key);
+        SCOPED_FLAGS.contains(&key)
+            || (!after_goal
+                && (GLOBAL_FLAGS.contains(&key) || key == "--level" || is_level_switch(key)))
+    })
+}
+
+fn is_level_switch(arg: &str) -> bool {
+    matches!(
+        arg.strip_prefix("-l")
+            .map(|l| l.strip_prefix('=').unwrap_or(l)),
+        Some("trace" | "debug" | "info" | "warn" | "error")
+    )
+}
+
+/// The roots to print, or `None` when only a full Pants run can answer exactly as Python would.
+pub async fn list_roots(build_root: &BuildRoot, args: &[String]) -> Option<Vec<String>> {
+    if !args.iter().any(|arg| arg == GOAL_NAME) || !flags_are_understood(args) {
+        return None;
+    }
+    match try_list_roots(build_root, args).await {
+        Ok(roots) => roots,
+        Err(err) => {
+            log::debug!("Not listing source roots natively: {err}");
+            None
+        }
+    }
+}
+
+async fn try_list_roots(
+    build_root: &BuildRoot,
+    args: &[String],
+) -> Result<Option<Vec<String>>, String> {
+    let (env, _) = options::Env::capture_lossy();
+    // Only `roots` is a known goal here, so any other goal word lands in `unknown_goals` and
+    // declines the fast path.
+    let parser = OptionParser::new(
+        Args::new(args.iter().cloned()),
+        env,
+        None,
+        true,
+        false,
+        Some(build_root.clone()),
+        None,
+        Some(vec![GoalInfo::new(
+            GOAL_NAME,
+            false,
+            false,
+            std::iter::empty(),
+        )]),
+    )?;
+    let command = &parser.command;
+    if command.goals != [GOAL_NAME]
+        || command.builtin_or_auxiliary_goal.is_some()
+        || !command.unknown_goals.is_empty()
+        || !command.specs.is_empty()
+        || command.passthru.is_some()
+    {
+        return Ok(None);
+    }
+    if parser.parse_bool(&option_id!("pants", "ng"), false)?.value
+        || parser
+            .parse_string_optional(&option_id!(["roots"], "output", "file"), None)?
+            .value
+            .is_some()
+        || parser
+            .parse_string(&option_id!(["roots"], "sep"), DEFAULT_LINE_SEP)?
+            .value
+            != DEFAULT_LINE_SEP
+    {
+        return Ok(None);
+    }
+
+    let root_patterns = parser
+        .parse_string_list(
+            &option_id!(["source"], "root", "patterns"),
+            DEFAULT_ROOT_PATTERNS.map(str::to_owned).to_vec(),
+        )?
+        .value;
+    let marker_filenames = parser
+        .parse_string_list(&option_id!(["source"], "marker", "filenames"), vec![])?
+        .value;
+    let Some(matcher) = RootPatternMatcher::new(&root_patterns) else {
+        return Ok(None);
+    };
+    // Python raises for these, and its error message is the one users should see.
+    if marker_filenames
+        .iter()
+        .any(|m| m.is_empty() || m.contains(['/', '*', '!']))
+    {
+        return Ok(None);
+    }
+
+    let ignorer = ignorer(&parser, build_root)?;
+    let fs = Arc::new(fs::FS::new(
+        build_root.as_path(),
+        ignorer.clone(),
+        task_executor::Executor::new(),
+    )?);
+    let walks_everything = root_patterns.iter().any(|p| p == "/");
+    let anchored_globs: Vec<String> = pattern_globs(&root_patterns)
+        .into_iter()
+        .filter(|g| g != "**")
+        .collect();
+    let markers: HashSet<&str> = marker_filenames.iter().map(String::as_str).collect();
+
+    let mut pattern_paths = expand(&fs, anchored_globs).await?;
+    let mut marker_paths = Paths::default();
+    if walks_everything || !markers.is_empty() {
+        let root = build_root.as_path().to_owned();
+        let walked = tokio::task::spawn_blocking(move || walk(&root, &ignorer))
+            .await
+            .map_err(|e| e.to_string())??;
+        marker_paths.files.extend(
+            walked
+                .files
+                .into_iter()
+                .filter(|f| markers.contains(file_name(f))),
+        );
+        if walks_everything {
+            pattern_paths.dirs.extend(walked.dirs);
+        }
+        for link in walked.links {
+            let escaped = glob::Pattern::escape(&link);
+            let mut link_marker_globs: Vec<String> = markers
+                .iter()
+                .map(|m| format!("{escaped}/**/{m}"))
+                .collect();
+            if markers.contains(file_name(&link)) {
+                link_marker_globs.push(escaped.clone());
+            }
+            marker_paths
+                .files
+                .extend(expand(&fs, link_marker_globs).await?.files);
+            if walks_everything {
+                let link_dirs = vec![escaped.clone(), format!("{escaped}/**")];
+                pattern_paths
+                    .dirs
+                    .extend(expand(&fs, link_dirs).await?.dirs);
+            }
+        }
+    }
+
+    let marker_dirs: HashSet<String> = marker_paths
+        .files
+        .iter()
+        .map(|f| parent(f).to_owned())
+        .collect();
+    let mut resolver = RootResolver {
+        matcher,
+        marker_dirs,
+        resolved: HashMap::new(),
+    };
+    let roots: BTreeSet<String> = pattern_paths
+        .dirs
+        .iter()
+        .chain(marker_paths.files.iter())
+        .filter_map(|path| resolver.resolve(path))
+        .collect();
+    Ok(Some(roots.into_iter().collect()))
+}
+
+#[derive(Default)]
+struct Walk {
+    dirs: Vec<String>,
+    files: Vec<String>,
+    links: Vec<String>,
+}
+
+/// Lists what the engine's `**` glob reaches short of symlinks, ignoring as `PosixFS` does, several
+/// times faster than the engine's async walk. Symlinks are left for the engine to expand.
+fn walk(root: &Path, ignorer: &Arc<GitignoreStyleExcludes>) -> Result<Walk, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("Could not canonicalize {}: {e}", root.display()))?;
+    let walked = Mutex::new(Walk::default());
+    let error = Mutex::new(None);
+    let filter_root = root.clone();
+    let filter_ignorer = ignorer.clone();
+    ignore::WalkBuilder::new(&root)
+        .standard_filters(false)
+        .filter_entry(move |entry| {
+            let rel = entry
+                .path()
+                .strip_prefix(&filter_root)
+                .unwrap_or(entry.path());
+            let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+            !filter_ignorer.is_ignored_path(rel, is_dir)
+        })
+        .build_parallel()
+        .run(|| {
+            Box::new(|entry| {
+                let entry = match entry {
+                    Ok(entry) if entry.depth() > 0 => entry,
+                    Ok(_) => return ignore::WalkState::Continue,
+                    Err(err) => {
+                        *error.lock().unwrap() = Some(err.to_string());
+                        return ignore::WalkState::Quit;
+                    }
+                };
+                let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
+                let Ok(rel) = path_string(rel) else {
+                    *error.lock().unwrap() = Some(format!("Non-UTF-8 path: {}", rel.display()));
+                    return ignore::WalkState::Quit;
+                };
+                let mut walked = walked.lock().unwrap();
+                match entry.file_type() {
+                    Some(t) if t.is_symlink() => walked.links.push(rel),
+                    Some(t) if t.is_dir() => walked.dirs.push(rel),
+                    Some(t) if t.is_file() => walked.files.push(rel),
+                    _ => {}
+                }
+                ignore::WalkState::Continue
+            })
+        });
+    match error.into_inner().unwrap() {
+        Some(err) => Err(err),
+        None => Ok(walked.into_inner().unwrap()),
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+/// The engine's ignore rules: `pants_ignore` and Pants-owned dirs over any gitignore files.
+fn ignorer(
+    parser: &OptionParser,
+    build_root: &BuildRoot,
+) -> Result<Arc<GitignoreStyleExcludes>, String> {
+    let build_root_str = build_root.convert_to_string()?;
+    let mut patterns = parser
+        .parse_string_list(
+            &option_id!("pants", "ignore"),
+            DEFAULT_PANTS_IGNORE.map(str::to_owned).to_vec(),
+        )?
+        .value;
+    for (name, default) in IGNORED_PANTS_DIRS {
+        let default = Path::new(&build_root_str).join(default);
+        let dir = parser
+            .parse_string(
+                &OptionId::new(Scope::Global, ["pants", name].iter(), None)?,
+                &default.to_string_lossy(),
+            )?
+            .value;
+        if let Some(rel) = fast_relpath_optional(&dir, &build_root_str) {
+            let rel = rel.trim_end_matches('/');
+            if !rel.is_empty() {
+                patterns.push(format!("/{rel}"));
+            }
+        }
+    }
+    let gitignore_files = if parser
+        .parse_bool(&option_id!("pants", "ignore", "use", "gitignore"), true)?
+        .value
+    {
+        GitignoreStyleExcludes::gitignore_file_paths(build_root.as_path())
+    } else {
+        vec![]
+    };
+    GitignoreStyleExcludes::create_with_gitignore_files(patterns, gitignore_files)
+}
+
+/// Port of `pants.util.dirutil.fast_relpath_optional`.
+fn fast_relpath_optional<'a>(path: &'a str, start: &str) -> Option<&'a str> {
+    if start.is_empty() {
+        return Some(path);
+    }
+    let prefix = start.strip_suffix('/').unwrap_or(start);
+    let rest = path.strip_prefix(prefix)?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix('/')
+    }
+}
+
+fn pattern_globs(root_patterns: &[String]) -> Vec<String> {
+    let globs: BTreeSet<String> = root_patterns
+        .iter()
+        .map(|pattern| {
+            if pattern == "/" {
+                "**".to_owned()
+            } else if let Some(anchored) = pattern.strip_prefix('/') {
+                format!("{anchored}/")
+            } else {
+                format!("**/{pattern}/")
+            }
+        })
+        .collect();
+    globs.into_iter().collect()
+}
+
+#[derive(Default)]
+struct Paths {
+    files: Vec<String>,
+    dirs: Vec<String>,
+}
+
+/// Expands globs the way the engine's `Paths` intrinsic does.
+async fn expand(fs: &Arc<fs::FS>, globs: Vec<String>) -> Result<Paths, String> {
+    let mut paths = Paths::default();
+    if globs.is_empty() {
+        return Ok(paths);
+    }
+    let globs = PreparedPathGlobs::create(
+        globs,
+        StrictGlobMatching::Ignore,
+        GlobExpansionConjunction::AnyMatch,
+    )?;
+    let stats = fs
+        .expand_globs(globs, SymlinkBehavior::Oblivious, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    for stat in stats {
+        match stat {
+            PathStat::File { path, .. } => paths.files.push(path_string(&path)?),
+            PathStat::Dir { path, .. } => paths.dirs.push(path_string(&path)?),
+            PathStat::Link { path, .. } => {
+                return Err(format!("Unexpected symlink from glob: {}", path.display()));
+            }
+        }
+    }
+    Ok(paths)
+}
+
+fn path_string(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .map(|p| if p.is_empty() { "." } else { p }.to_owned())
+        .ok_or_else(|| format!("Non-UTF-8 path: {}", path.display()))
+}
+
+/// The parent of a relative path in `PurePath` terms, where the parent of `a` is `.`.
+fn parent(path: &str) -> &str {
+    match path.rsplit_once('/') {
+        Some((parent, _)) => parent,
+        None => ".",
+    }
+}
+
+/// Port of `matches_root_patterns`, which is `PurePath.match` on `/<path>`: relative patterns match
+/// trailing segments, anchored ones every segment, and `**` acts as `*`.
+struct RootPatternMatcher {
+    patterns: Vec<(bool, Vec<glob::Pattern>)>,
+}
+
+impl RootPatternMatcher {
+    /// Returns `None` for any pattern that Python rejects or that `glob::Pattern` reads
+    /// differently from `fnmatch`, so that Python reports it.
+    fn new(root_patterns: &[String]) -> Option<Self> {
+        let mut patterns = Vec::with_capacity(root_patterns.len());
+        for pattern in root_patterns {
+            let segments: Vec<&str> = pattern
+                .split('/')
+                .filter(|s| !s.is_empty() && *s != ".")
+                .collect();
+            let anchored = pattern.starts_with('/');
+            if segments.contains(&"..") || (segments.is_empty() && !anchored) {
+                return None;
+            }
+            let globs = segments
+                .into_iter()
+                .map(|s| glob::Pattern::new(if s == "**" { "*" } else { s }).ok())
+                .collect::<Option<Vec<_>>>()?;
+            patterns.push((anchored, globs));
+        }
+        Some(Self { patterns })
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        let parts: Vec<&str> = if path == "." {
+            vec![]
+        } else {
+            path.split('/').collect()
+        };
+        let options = glob::MatchOptions {
+            case_sensitive: true,
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+        };
+        self.patterns.iter().any(|(anchored, globs)| {
+            let fits = if *anchored {
+                globs.len() == parts.len()
+            } else {
+                globs.len() <= parts.len()
+            };
+            fits && globs
+                .iter()
+                .rev()
+                .zip(parts.iter().rev())
+                .all(|(glob, part)| glob.matches_with(part, options))
+        })
+    }
+}
+
+/// Port of the `get_optional_source_root` rule: the nearest path at or above the given one that
+/// matches a pattern or directly contains a marker file.
+struct RootResolver {
+    matcher: RootPatternMatcher,
+    marker_dirs: HashSet<String>,
+    resolved: HashMap<String, Option<String>>,
+}
+
+impl RootResolver {
+    fn resolve(&mut self, path: &str) -> Option<String> {
+        if let Some(root) = self.resolved.get(path) {
+            return root.clone();
+        }
+        let root = if self.matcher.matches(path) || self.marker_dirs.contains(path) {
+            Some(path.to_owned())
+        } else if path == "." {
+            None
+        } else {
+            self.resolve(parent(path))
+        };
+        self.resolved.insert(path.to_owned(), root.clone());
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matcher(patterns: &[&str]) -> RootPatternMatcher {
+        RootPatternMatcher::new(&patterns.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+            .unwrap()
+    }
+
+    #[test]
+    fn relative_patterns_match_trailing_segments() {
+        let m = matcher(&["src/python", "src/*"]);
+        assert!(m.matches("src/python"));
+        assert!(m.matches("project/src/python"));
+        assert!(m.matches("src/java"));
+        assert!(!m.matches("src"));
+        assert!(!m.matches("src/python/foo"));
+    }
+
+    #[test]
+    fn anchored_patterns_match_every_segment() {
+        let m = matcher(&["/src/python", "/3rdparty/*"]);
+        assert!(m.matches("src/python"));
+        assert!(!m.matches("project/src/python"));
+        assert!(m.matches("3rdparty/python"));
+        assert!(!m.matches("3rdparty"));
+    }
+
+    #[test]
+    fn buildroot_pattern_matches_only_the_buildroot() {
+        let m = matcher(&["/"]);
+        assert!(m.matches("."));
+        assert!(!m.matches("src"));
+    }
+
+    #[test]
+    fn invalid_patterns_decline() {
+        assert!(RootPatternMatcher::new(&["src/../x".to_owned()]).is_none());
+        assert!(RootPatternMatcher::new(&["".to_owned()]).is_none());
+    }
+
+    #[test]
+    fn resolves_to_nearest_root() {
+        let mut resolver = RootResolver {
+            matcher: matcher(&["/"]),
+            marker_dirs: HashSet::from(["a/b".to_owned()]),
+            resolved: HashMap::new(),
+        };
+        assert_eq!(resolver.resolve("a/b/c"), Some("a/b".to_owned()));
+        assert_eq!(resolver.resolve("a"), Some(".".to_owned()));
+    }
+
+    #[test]
+    fn relpath_matches_python() {
+        assert_eq!(fast_relpath_optional("/r/dist", "/r"), Some("dist"));
+        assert_eq!(fast_relpath_optional("/r/dist", "/r/"), Some("dist"));
+        assert_eq!(fast_relpath_optional("/r", "/r"), Some(""));
+        assert_eq!(fast_relpath_optional("/rx/dist", "/r"), None);
+        assert_eq!(fast_relpath_optional("dist", "/r"), None);
+    }
+
+    fn args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn flags_python_accepts() {
+        assert!(flags_are_understood(&args(&[
+            "--no-pantsd",
+            "-ldebug",
+            "roots"
+        ])));
+        assert!(flags_are_understood(&args(&[
+            "--pants-ignore=['/x/']",
+            "roots",
+            "--source-root-patterns=['/src']"
+        ])));
+    }
+
+    #[test]
+    fn flags_python_rejects_or_we_do_not_handle() {
+        assert!(!flags_are_understood(&args(&[
+            "roots",
+            "--pants-ignore=['/x/']"
+        ])));
+        assert!(!flags_are_understood(&args(&["roots", "--sep=,"])));
+        assert!(!flags_are_understood(&args(&["roots", "--help"])));
+        assert!(!flags_are_understood(&args(&["-v", "roots"])));
+        assert!(!flags_are_understood(&args(&["--no-such-flag", "roots"])));
+    }
+}
