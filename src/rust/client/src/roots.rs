@@ -147,6 +147,14 @@ async fn try_list_roots(
     {
         return Ok(None);
     }
+    // The flag allowlist saw the arguments before alias expansion, and only Python rejects aliases
+    // that shadow a registered goal or flag.
+    let aliases = parser
+        .parse_dict(&option_id!(["cli"], "alias"), HashMap::new())?
+        .value;
+    if args.iter().any(|arg| aliases.contains_key(arg)) {
+        return Ok(None);
+    }
     if parser.parse_bool(&option_id!("pants", "ng"), false)?.value
         || parser.parse_bool(&option_id!("loop"), false)?.value
         || parser
@@ -712,6 +720,20 @@ mod tests {
 
         std::fs::write(dir.path().join("pants.toml"), "[GLOBAL]\nloop = true\n").unwrap();
         assert_eq!(list(&["roots"]).await, None);
+
+        std::fs::write(
+            dir.path().join("pants.toml"),
+            "[cli.alias]\nhh = \"--help\"\n--pantsd = \"--help\"\n",
+        )
+        .unwrap();
+        assert_eq!(list(&["hh", "roots"]).await, None);
+        assert_eq!(list(&["--pantsd", "roots"]).await, None);
+        std::fs::write(
+            dir.path().join("pants.toml"),
+            "[cli.alias]\nhh = \"--help\"\n",
+        )
+        .unwrap();
+        assert_eq!(list(&["roots"]).await, Some(vec![".".to_owned()]));
     }
 
     #[cfg(unix)]
