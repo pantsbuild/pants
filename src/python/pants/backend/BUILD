@@ -55,9 +55,12 @@ __dependents_rules__(
     ),
     (
         (
+            "[/python/subsystems/repos.py]",
+            "[/python/subsystems/uv.py]",
             "[/python/util_rules/interpreter_constraints.py]",
             "[/python/util_rules/pex_environment.py]",
             "[/python/util_rules/pex_requirements.py]",
+            "[/python/util_rules/uv.py]",
         ),
         "src/python/pants/init/plugin_resolver.py",
         "src/python/pants/init/plugin_resolver_rules.py",

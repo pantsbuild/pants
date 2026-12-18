@@ -31,6 +31,6 @@ python_tests(
                 "src/python/pants/bin:plugins",
             ],
         },
-        "plugin_resolver_test.py": {"timeout": 120},
+        "plugin_resolver_test.py": {"timeout": 240},
     },
 )

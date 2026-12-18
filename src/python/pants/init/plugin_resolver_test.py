@@ -186,6 +186,10 @@ def plugin_resolution(
     available_distributions: Sequence[Plugin] = (),
     inherit_existing_constraints: bool = False,
     use_pypi: bool = False,
+    re_resolve_without_repo: bool = False,
+    re_resolve_requirements: Iterable[str] | None = None,
+    re_resolve_from_new_repo_with: Sequence[Plugin] | None = None,
+    resolver: str = "pex",
 ):
     @contextmanager
     def provide_chroot(existing: str | None) -> Generator[tuple[str, bool]]:
@@ -218,7 +222,10 @@ def plugin_resolution(
         repo_dir = os.path.join(root_dir, "repo")
 
         def _create_artifact(
-            name: str, version: str | None, install_requires: Sequence[str] | None
+            name: str,
+            version: str | None,
+            install_requires: Sequence[str] | None,
+            install_dir: str = repo_dir,
         ) -> None:
             if create_artifacts:
                 setup_py_args = ["sdist" if sdist else "bdist_wheel", "--dist-dir", "dist/"]
@@ -229,16 +236,20 @@ def plugin_resolution(
                     version,
                     install_requires,
                     setup_py_args,
-                    repo_dir,
+                    install_dir,
                 )
 
-        env.update(
+        def use_repo(path: str) -> None:
             # We don't want to test against all of pypi, but we do need to provide a setuptools.
-            PANTS_PYTHON_REPOS_FIND_LINKS=f"['file://{repo_dir}/', 'https://pypi.org/simple/setuptools/']",
-            PANTS_PYTHON_RESOLVER_CACHE_TTL="1",
-        )
+            env["PANTS_PYTHON_REPOS_FIND_LINKS"] = (
+                f"['file://{path}/', 'https://pypi.org/simple/setuptools/']"
+            )
+
+        use_repo(repo_dir)
+        env["PANTS_PYTHON_RESOLVER_CACHE_TTL"] = "1"
         if not use_pypi:
             env.update(PANTS_PYTHON_REPOS_INDEXES="[]")
+        env.update(PANTS_PLUGINS_RESOLVER=resolver)
 
         if plugins:
             plugin_list = []
@@ -290,6 +301,28 @@ def plugin_resolution(
             inherit_existing_constraints=inherit_existing_constraints,
         )
         plugin_paths = plugin_resolver.resolve(options_bootstrapper, complete_env, requirements)
+        if re_resolve_without_repo:
+            safe_rmtree(repo_dir)
+            plugin_paths = plugin_resolver.resolve(options_bootstrapper, complete_env, requirements)
+        if re_resolve_requirements is not None:
+            plugin_paths = plugin_resolver.resolve(
+                options_bootstrapper, complete_env, re_resolve_requirements
+            )
+        if re_resolve_from_new_repo_with is not None:
+            new_repo_dir = os.path.join(root_dir, "new-repo")
+            for distribution in (*plugins, *re_resolve_from_new_repo_with):
+                _create_artifact(
+                    distribution.name,
+                    distribution.version,
+                    distribution.install_requires,
+                    new_repo_dir,
+                )
+            use_repo(new_repo_dir)
+            plugin_paths = plugin_resolver.resolve(
+                OptionsBootstrapper.create(env=env, args=args, allow_pantsrc=False),
+                CompleteEnvironmentVars({**complete_env, **env}),
+                requirements,
+            )
 
         for plugin_path in plugin_paths:
             assert Path(os.path.realpath(cache_dir)) in Path(os.path.realpath(plugin_path)).parents
@@ -303,12 +336,14 @@ def test_no_plugins(rule_runner: RuleRunner) -> None:
         assert saved_sys_path == sys.path
 
 
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
 @pytest.mark.parametrize("sdist", (False, True), ids=("bdist", "sdist"))
-def test_plugins(rule_runner: RuleRunner, sdist: bool) -> None:
+def test_plugins(rule_runner: RuleRunner, sdist: bool, resolver: str) -> None:
     with plugin_resolution(
         rule_runner,
         plugins=[Plugin("jake", "1.2.3"), Plugin("jane")],
         sdist=sdist,
+        resolver=resolver,
         requirements=["lib==4.5.6"],
     ) as (
         _,
@@ -347,7 +382,39 @@ def test_exact_requirements(rule_runner: RuleRunner, sdist: bool) -> None:
             assert plugin_paths1 == plugin_paths2
 
 
-def test_range_deps(rule_runner: RuleRunner) -> None:
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
+def test_re_resolve_ignores_loaded_plugins(rule_runner: RuleRunner, resolver: str) -> None:
+    with plugin_resolution(
+        rule_runner,
+        plugins=[Plugin("jake", "1.2.3")],
+        inherit_existing_constraints=True,
+        re_resolve_without_repo=True,
+        resolver=resolver,
+    ):
+        assert importlib.metadata.distribution("jake").version == "1.2.3"
+
+
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
+def test_re_resolve_with_new_requirements_respects_loaded_distributions(
+    rule_runner: RuleRunner, resolver: str
+) -> None:
+    with (
+        pytest.raises(ExecutionError),
+        plugin_resolution(
+            rule_runner,
+            plugins=[Plugin("jake", "1.2.3")],
+            requirements=["lib==1.0.0"],
+            available_distributions=[Plugin("lib", "2.0.0")],
+            inherit_existing_constraints=True,
+            re_resolve_requirements=["lib==2.0.0"],
+            resolver=resolver,
+        ),
+    ):
+        pass
+
+
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
+def test_range_deps(rule_runner: RuleRunner, resolver: str) -> None:
     # Test that when a plugin has a range dependency, the active sys.path constrains the
     # resolve to the already-loaded version rather than the highest available version.
     with plugin_resolution(
@@ -356,6 +423,7 @@ def test_range_deps(rule_runner: RuleRunner) -> None:
         existing_distributions=[MockDistribution(name="testdep", version=Version("2.0.0"))],
         available_distributions=[Plugin("testdep", "2.1.0")],
         inherit_existing_constraints=True,
+        resolver=resolver,
     ) as (
         plugin_paths,
         _,
@@ -407,3 +475,21 @@ def test_exact_requirements_interpreter_change(rule_runner: RuleRunner, sdist: b
         ) as results2:
             plugin_paths_2, _, _, _ = results2
             assert plugin_paths_1 == plugin_paths_2
+
+
+@pytest.mark.parametrize("resolver", ("pex", "uv"))
+def test_re_resolve_from_a_changed_repo_respects_loaded_distributions(
+    rule_runner: RuleRunner, resolver: str
+) -> None:
+    with (
+        pytest.raises(ExecutionError),
+        plugin_resolution(
+            rule_runner,
+            plugins=[Plugin("jake", "1.2.3")],
+            requirements=["lib>=1.0.0"],
+            inherit_existing_constraints=True,
+            re_resolve_from_new_repo_with=[Plugin("lib", "2.0.0")],
+            resolver=resolver,
+        ),
+    ):
+        pass

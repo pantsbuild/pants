@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.resources
 import json
 import logging
+import re
 import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -414,8 +415,24 @@ class ResolvePexConstraintsFile:
     constraints: FrozenOrderedSet[PipRequirement]
 
 
+# uv's own rule for index names. It also keeps a URL whose query holds `=` from being read as one.
+_INDEX_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def split_index_name(index: str) -> tuple[str, str]:
+    """Split a `[python-repos]` entry of the form `[<name>=]<url>` into its name and URL."""
+    name, sep, url = index.partition("=")
+    if sep and url and _INDEX_NAME_RE.fullmatch(name):
+        return name, url
+    return "", index
+
+
 def generate_uv_index_config(
-    indexes: Iterable[str] | None, find_links: Iterable[str] | None, table_name: str
+    indexes: Iterable[str] | None,
+    find_links: Iterable[str] | None,
+    table_name: str,
+    *,
+    explicit_named: bool = True,
 ) -> Iterable[str]:
     if not indexes and not find_links:
         return ["no-index = true"]
@@ -431,14 +448,14 @@ def generate_uv_index_config(
 
     parsed_indexes: list[dict[str, str]] = []
     for index, is_find_links in unparsed_indexes:
-        part1, _, part2 = index.partition("=")
-        (name, url) = (part1, part2) if part2 else ("", part1)
-        val = {"url": f'"{url}"'}
+        name, url = split_index_name(index)
+        val = {"url": json.dumps(url, ensure_ascii=False)}
         if name:
-            val["name"] = f'"{name}"'
-            # All named indexes must be referenced explicitly in `sources`, to match the
-            # preexisting pex resolver behavior.
-            val["explicit"] = "true"
+            val["name"] = json.dumps(name, ensure_ascii=False)
+            if explicit_named:
+                # All named indexes must be referenced explicitly in `sources`, to match the
+                # preexisting pex resolver behavior.
+                val["explicit"] = "true"
         if is_find_links:
             val["format"] = '"flat"'
         parsed_indexes.append(val)
