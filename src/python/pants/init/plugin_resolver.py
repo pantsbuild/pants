@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast
 from pants.core.environments.rules import determine_bootstrap_environment
 from pants.engine.collection import DeduplicatedCollection
 from pants.engine.env_vars import CompleteEnvironmentVars
+from pants.engine.internals.scheduler import ExecutionError
 from pants.engine.internals.selectors import Params
 from pants.engine.internals.session import SessionValues
 from pants.init.bootstrap_scheduler import BootstrapScheduler
@@ -122,9 +123,15 @@ class PluginResolver:
             and last.plugins == plugins
             and last.request.requirements == requirements
         ):
-            distributions = self._resolve_plugins(options_bootstrapper, env, last.request)
-            if distributions == last.distributions:
-                return distributions
+            try:
+                distributions = self._resolve_plugins(options_bootstrapper, env, last.request)
+            except ExecutionError:
+                # A changed source can offer a candidate that fails to build, which pinning the
+                # loaded versions below may still avoid.
+                pass
+            else:
+                if distributions == last.distributions:
+                    return distributions
 
         request = PluginsRequest(
             self._interpreter_constraints,
