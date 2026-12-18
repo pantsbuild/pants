@@ -178,15 +178,13 @@ async def resolve_plugins_with_uv(
             )
         )
     )
-    keyed_digest = await merge_digests(MergeDigests((downloaded_uv.digest, config_digest)))
-    input_digest = keyed_digest
+    input_digest = await merge_digests(MergeDigests((downloaded_uv.digest, config_digest)))
     cert: str | None = None
     if global_options.ca_certs_path:
-        # Kept out of the venv key: which CA vouches for an index does not change what it serves.
         ca_certs = ca_certs_path_to_file_content(global_options.ca_certs_path)
         cert = f"{_UV_PLUGINS_CERTS_DIR}/{ca_certs.path}"
         cert_digest = await create_digest(CreateDigest((FileContent(cert, ca_certs.content),)))
-        input_digest = await merge_digests(MergeDigests((keyed_digest, cert_digest)))
+        input_digest = await merge_digests(MergeDigests((input_digest, cert_digest)))
 
     env = FrozenDict(
         {
@@ -197,7 +195,7 @@ async def resolve_plugins_with_uv(
     )
     script = _uv_plugins_script(
         venv_key=_venv_key(
-            request.python.fingerprint, request.python_abi, keyed_digest.fingerprint, env
+            request.python.fingerprint, request.python_abi, input_digest.fingerprint, env
         ),
         uv_args=downloaded_uv.args(),
         python=request.python.path,
