@@ -187,6 +187,7 @@ def plugin_resolution(
     inherit_existing_constraints: bool = False,
     use_pypi: bool = False,
     re_resolve_without_repo: bool = False,
+    re_resolve_requirements: Iterable[str] | None = None,
 ):
     @contextmanager
     def provide_chroot(existing: str | None) -> Generator[tuple[str, bool]]:
@@ -294,6 +295,10 @@ def plugin_resolution(
         if re_resolve_without_repo:
             safe_rmtree(repo_dir)
             plugin_paths = plugin_resolver.resolve(options_bootstrapper, complete_env, requirements)
+        if re_resolve_requirements is not None:
+            plugin_paths = plugin_resolver.resolve(
+                options_bootstrapper, complete_env, re_resolve_requirements
+            )
 
         for plugin_path in plugin_paths:
             assert Path(os.path.realpath(cache_dir)) in Path(os.path.realpath(plugin_path)).parents
@@ -359,6 +364,23 @@ def test_re_resolve_ignores_loaded_plugins(rule_runner: RuleRunner) -> None:
         re_resolve_without_repo=True,
     ):
         assert importlib.metadata.distribution("jake").version == "1.2.3"
+
+
+def test_re_resolve_with_new_requirements_respects_loaded_distributions(
+    rule_runner: RuleRunner,
+) -> None:
+    with (
+        pytest.raises(ExecutionError),
+        plugin_resolution(
+            rule_runner,
+            plugins=[Plugin("jake", "1.2.3")],
+            requirements=["lib==1.0.0"],
+            available_distributions=[Plugin("lib", "2.0.0")],
+            inherit_existing_constraints=True,
+            re_resolve_requirements=["lib==2.0.0"],
+        ),
+    ):
+        pass
 
 
 def test_range_deps(rule_runner: RuleRunner) -> None:

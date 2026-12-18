@@ -58,7 +58,7 @@ class PluginResolver:
         self._scheduler_instance: BootstrapScheduler | None = None
         self._interpreter_constraints = interpreter_constraints
         self._inherit_existing_constraints = inherit_existing_constraints
-        self._existing_constraints: tuple[str, ...] | None = None
+        self._constraints_by_inputs: tuple[tuple[str, ...], tuple[str, ...]] | None = None
 
     @property
     def _scheduler(self) -> BootstrapScheduler:
@@ -81,7 +81,7 @@ class PluginResolver:
 
         request = PluginsRequest(
             self._interpreter_constraints,
-            self._constraints_from_working_set(),
+            self._constraints_from_working_set((*configured_plugins, *requirements)),
             tuple(requirements),
         )
 
@@ -95,16 +95,17 @@ class PluginResolver:
 
         return result
 
-    def _constraints_from_working_set(self) -> tuple[str, ...]:
+    def _constraints_from_working_set(self, inputs: tuple[str, ...]) -> tuple[str, ...]:
         if not self._inherit_existing_constraints:
             return ()
-        # Read once: after the first resolve the working set also holds the plugins themselves, and
-        # constraining on them would bust the resolve cache and pin stale plugin versions.
-        if self._existing_constraints is None:
-            self._existing_constraints = tuple(
-                f"{dist.name}=={dist.version}" for dist in find_matching_distributions(None)
+        # A new resolve must not conflict with what earlier ones loaded, but a repeat resolve that is
+        # constrained on its own results would miss the cache and resolve again.
+        if self._constraints_by_inputs is None or self._constraints_by_inputs[0] != inputs:
+            self._constraints_by_inputs = (
+                inputs,
+                tuple(f"{dist.name}=={dist.version}" for dist in find_matching_distributions(None)),
             )
-        return self._existing_constraints
+        return self._constraints_by_inputs[1]
 
     def _resolve_plugins(
         self,
