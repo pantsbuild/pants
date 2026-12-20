@@ -1108,6 +1108,8 @@ dependencies = [
  "parameterized",
  "parking_lot 0.12.5",
  "process_execution",
+ "serde",
+ "serde_json",
  "sharded_lmdb",
  "shell-quote",
  "store",
