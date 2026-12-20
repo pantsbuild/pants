@@ -171,6 +171,7 @@ def generate_pyproject_toml(
     indexes: Iterable[str] | None = None,
     find_links: Iterable[str] | None = None,
     sources: Iterable[str] = tuple(),
+    constraints: Iterable[str] = tuple(),
 ) -> str:
     def escape_double_quotes(s: str) -> str:
         return s.replace('"', '\\"')
@@ -193,6 +194,15 @@ def generate_pyproject_toml(
         package = false
         """
     ).format(resolve=resolve, requires_python=requires_python, deps_lines=deps_lines)
+
+    # uv lock reads constraint-dependencies only from [tool.uv] in pyproject.toml, not uv.toml.
+    # Emit before [[tool.uv.index]] and [tool.uv.sources] so the key stays in [tool.uv].
+    sorted_constraints = sorted(constraints)
+    if sorted_constraints:
+        constraint_lines = "\n".join(
+            f'    "{escape_double_quotes(c)}",' for c in sorted_constraints
+        )
+        content += f"constraint-dependencies = [\n{constraint_lines}\n]\n"
 
     # The indexes must be in pyproject.toml so uv can validate the index names in sources.
     # (Technically we only need those referenced in sources and not all of them, but it's fine

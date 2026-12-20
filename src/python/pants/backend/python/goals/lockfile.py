@@ -369,6 +369,11 @@ async def generate_uv_lockfile(
         ResolveConfigRequest(req.resolve_name), **implicitly()
     )
     resolve_config.validate_for_uv(req.resolve_name)
+    requirement_constraints = (
+        set(resolve_config.constraints_file.constraints)
+        if resolve_config.constraints_file
+        else set()
+    )
 
     resolve_find_links, resolve_local_find_links_globs = relativize_local_find_links(
         resolve_config.find_links, buildroot.path
@@ -384,6 +389,7 @@ async def generate_uv_lockfile(
         indexes=resolve_config.indexes,
         find_links=find_links,
         sources=resolve_config.sources,
+        constraints=(str(c) for c in requirement_constraints),
     )
 
     # uv always writes the lockfile to `uv.lock` in the project directory. We capture that
@@ -486,7 +492,7 @@ async def generate_uv_lockfile(
             for r in req.requirements
         },
         manylinux=None,
-        requirement_constraints=set(),
+        requirement_constraints=requirement_constraints,
         only_binary=set(resolve_config.only_binary),
         no_binary=set(resolve_config.no_binary),
         excludes=set(),
