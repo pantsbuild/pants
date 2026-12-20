@@ -163,12 +163,13 @@ See this [blog post](https://blog.pantsbuild.org/optimizing-python-docker-deploy
 
 ### Build time secrets
 
-Secrets are supported for `docker_image` targets with the [`secrets`](../../reference/targets/docker_image.mdx#secrets) field. The defined secrets may then be mounted in the `Dockerfile` as [usual](https://docs.docker.com/develop/develop-images/build_enhancements/#new-docker-build-secret-information).
+Secrets are supported for `docker_image` targets with the [`secrets`](../../reference/targets/docker_image.mdx#secrets) field, supporting both file-backed (`src`) and environment variable (`env`) BuildKit secrets. The defined secrets may then be mounted in the `Dockerfile` as [usual](https://docs.docker.com/build/building/secrets/).
 
 ```python tab={"label":"BUILD"}
 docker_image(
   secrets={
     "mysecret": "mysecret.txt",
+    "mytoken": {"env": "MY_TOKEN"},
   }
 )
 ```
@@ -181,14 +182,17 @@ RUN --mount=type=secret,id=mysecret cat /run/secrets/mysecret
 
 # shows secret from custom secret location:
 RUN --mount=type=secret,id=mysecret,dst=/foobar cat /foobar
+
+# shows environment variable secret from default secret location:
+RUN --mount=type=secret,id=mytoken cat /run/secrets/mytoken
 ```
 
 ```text tab={"label":"mysecret.txt"}
 very-secret-value
 ```
 
-:::note Secret file path
-Secrets should not be checked into version control. Use absolute paths to reference a file that is not in the project source tree. However, to keep the BUILD file as hermetic as possible, the files may be placed within the project source tree at build time for instance, and referenced with a path relative to the project root by default, or relative to the directory of the BUILD file when prefixed with `./`.
+:::note Secret file path and environment variables
+Secrets should not be checked into version control. Use `{"env": "ENV_VAR"}` to pass a secret from an environment variable without staging files on disk; Pants reads the variable from its environment and passes it only to `docker build` (without including it in `{pants.hash}`). For file-backed secrets, use absolute paths to reference a file outside the project source tree, or a path relative to the project root (or to the `BUILD` file directory when prefixed with `./`).
 
 See the example for the [`secrets`](../../reference/targets/docker_image.mdx#secrets) field.
 :::

@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar, cast, final
@@ -30,6 +30,7 @@ from pants.engine.target import (
     DictStringToStringField,
     Field,
     InvalidFieldException,
+    InvalidFieldTypeException,
     ListOfDictStringToStringField,
     OptionalSingleSourceField,
     StringField,
@@ -526,18 +527,32 @@ class DockerImageOutputsMatchModeField(StringField):
         return DockerImageOutputsMatchModeValue(self.value)
 
 
-class DockerImageBuildSecretsOptionField(
-    AsyncFieldMixin, DockerBuildOptionFieldMixin, DictStringToStringField
-):
+_SECRET_ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class DockerImageBuildSecretsOptionField(AsyncFieldMixin, DockerBuildOptionFieldMixin, Field):
     alias = "secrets"
+    value: FrozenDict[str, str | FrozenDict[str, str]] | None
+    default: ClassVar[FrozenDict[str, str | FrozenDict[str, str]] | None] = None
     help = help_text(
         """
-        Secret files to expose to the build (only if BuildKit enabled).
+        Secrets to expose to the build (only if BuildKit is enabled).
 
-        Secrets may use absolute paths, or paths relative to your build root, or the BUILD file
-        if prefixed with `./`. Paths to your home directory will be automatically expanded.
-        The id should be valid as used by the Docker build `--secret` option.
-        See [Docker secrets](https://docs.docker.com/engine/swarm/secrets/) for more
+        Each entry maps a secret `id` (as used by the Docker build `--secret` option) to either:
+
+        - A string file path (shorthand for `{"src": "<path>"}`).
+
+        - `{"src": "<path>"}` to expose a file-backed secret (`--secret id=<id>,src=<path>`).
+
+        - `{"env": "<ENV_VAR>"}` to expose an environment variable secret
+        (`--secret id=<id>,env=<ENV_VAR>`). The named environment variable is read from Pants's
+        environment and passed only to the `docker build` process (it is not included in
+        `{pants.hash}`).
+
+        File paths may be absolute, relative to your build root, or relative to the BUILD file if
+        prefixed with `./`. Paths starting with `~` are expanded to your home directory.
+
+        See [Docker build secrets](https://docs.docker.com/build/building/secrets/) for more
         information.
 
         Example:
@@ -548,6 +563,8 @@ class DockerImageBuildSecretsOptionField(
                     "repo-secret": "src/proj/secrets/some-secret",
                     "home-dir-secret": "~/.config/some-secret",
                     "target-secret": "./secrets/some-secret",
+                    "explicit-file-secret": {"src": "./secrets/other-secret"},
+                    "token": {"env": "GITHUB_TOKEN"},
                 }
             )
         """
@@ -555,18 +572,100 @@ class DockerImageBuildSecretsOptionField(
 
     docker_build_option = "--secret"
 
-    def option_values(self, **kwargs) -> Iterator[str]:
-        # os.path.join() discards preceding parts if encountering an abs path, e.g. if the secret
-        # `path` is an absolute path, the `buildroot` and `spec_path` will not be considered.  Also,
-        # an empty path part is ignored.
-        for secret, path in (self.value or {}).items():
-            full_path = os.path.join(
-                get_buildroot(),
-                self.address.spec_path if re.match(r"\.{1,2}/", path) else "",
-                os.path.expanduser(path),
-            )
+    @classmethod
+    def compute_value(
+        cls, raw_value: dict[str, str | dict[str, str]] | None, address: Address
+    ) -> FrozenDict[str, str | FrozenDict[str, str]] | None:
+        value_or_default = super().compute_value(raw_value, address)
+        if value_or_default is None:
+            return None
+        invalid_type_exception = InvalidFieldTypeException(
+            address,
+            cls.alias,
+            raw_value,
+            expected_type="a dictionary of string -> string or dict[str, str]",
+        )
+        if not isinstance(value_or_default, Mapping):
+            raise invalid_type_exception
 
-            yield f"id={secret},src={os.path.normpath(full_path)}"
+        result: dict[str, str | FrozenDict[str, str]] = {}
+        for secret_id, secret_spec in value_or_default.items():
+            if not isinstance(secret_id, str):
+                raise invalid_type_exception
+            if isinstance(secret_spec, str):
+                result[secret_id] = secret_spec
+            elif isinstance(secret_spec, Mapping):
+                if not all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in secret_spec.items()
+                ):
+                    raise invalid_type_exception
+                keys = set(secret_spec.keys())
+                if len(keys) != 1 or not keys <= {"src", "env"}:
+                    raise InvalidFieldException(
+                        softwrap(
+                            f"""
+                            Invalid secret configuration for {secret_id!r} in the `{cls.alias}`
+                            field in target {address}: expected a dict with exactly one of
+                            `'src'` or `'env'`, but got {dict(secret_spec)!r}.
+                            """
+                        )
+                    )
+                if "env" in secret_spec:
+                    env_var = secret_spec["env"]
+                    if not _SECRET_ENV_VAR_RE.fullmatch(env_var):
+                        raise InvalidFieldException(
+                            softwrap(
+                                f"""
+                                Invalid environment variable name {env_var!r} for secret
+                                {secret_id!r} in the `{cls.alias}` field in target {address}.
+                                Expected a valid environment variable name (e.g. `'MY_TOKEN'`).
+                                """
+                            )
+                        )
+                elif not secret_spec["src"]:
+                    raise InvalidFieldException(
+                        softwrap(
+                            f"""
+                            Invalid empty `'src'` path for secret {secret_id!r} in the
+                            `{cls.alias}` field in target {address}.
+                            """
+                        )
+                    )
+                result[secret_id] = FrozenDict(secret_spec)
+            else:
+                raise invalid_type_exception
+        return FrozenDict(result)
+
+    def _resolve_secret_path(self, path: str) -> str:
+        # os.path.join() discards preceding parts if encountering an abs path, e.g. if the secret
+        # `path` is an absolute path, the `buildroot` and `spec_path` will not be considered. Also,
+        # an empty path part is ignored.
+        full_path = os.path.join(
+            get_buildroot(),
+            self.address.spec_path if re.match(r"\.{1,2}/", path) else "",
+            os.path.expanduser(path),
+        )
+        return os.path.normpath(full_path)
+
+    @property
+    def env_vars(self) -> tuple[str, ...]:
+        """Environment variable names referenced by `env` secrets."""
+        return tuple(
+            dict.fromkeys(
+                secret_spec["env"]
+                for secret_spec in (self.value or {}).values()
+                if isinstance(secret_spec, Mapping) and "env" in secret_spec
+            )
+        )
+
+    def option_values(self, **kwargs) -> Iterator[str]:
+        for secret, secret_spec in (self.value or {}).items():
+            if isinstance(secret_spec, str):
+                yield f"id={secret},src={self._resolve_secret_path(secret_spec)}"
+            elif "src" in secret_spec:
+                yield f"id={secret},src={self._resolve_secret_path(secret_spec['src'])}"
+            elif "env" in secret_spec:
+                yield f"id={secret},env={secret_spec['env']}"
 
 
 class DockerImageBuildSSHOptionField(DockerBuildOptionFieldMixin, StringSequenceField):

@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from itertools import chain
@@ -29,6 +29,7 @@ from pants.backend.docker.target_types import (
     DockerBuildOptionFlagFieldMixin,
     DockerImageBuildExtraOptionsField,
     DockerImageBuildImageOutputField,
+    DockerImageBuildSecretsOptionField,
     DockerImageContextRootField,
     DockerImageOutputDirectoriesField,
     DockerImageOutputFilesField,
@@ -55,7 +56,9 @@ from pants.core.goals.package import (
     PackageFieldSet,
 )
 from pants.core.util_rules.adhoc_process_support import check_outputs
+from pants.core.util_rules.env_vars import environment_vars_subset
 from pants.engine.collection import Collection
+from pants.engine.env_vars import EnvironmentVarsRequest
 from pants.engine.fs import (
     EMPTY_DIGEST,
     AddPrefix,
@@ -661,10 +664,20 @@ async def get_docker_image_build_process(
             )
         )
 
+    secret_env_vars = wrapped_target.target.get(DockerImageBuildSecretsOptionField).env_vars
+    secret_env: Mapping[str, str] = (
+        await environment_vars_subset(EnvironmentVarsRequest(secret_env_vars), **implicitly())
+        if secret_env_vars
+        else {}
+    )
+
     # Mix the upstream image ids into the env to ensure that Pants invalidates this
     # image-building process correctly when an upstream image changes, even though the
     # process itself does not consume this data.
+    # Secret env vars are merged here rather than into `DockerBuildContext.build_env` so that
+    # secret values are not included in `{pants.hash}` or exposed to interpolation.
     env = {
+        **secret_env,
         **context.build_env.environment,
         "__UPSTREAM_IMAGE_IDS": ",".join(context.upstream_image_ids),
     }

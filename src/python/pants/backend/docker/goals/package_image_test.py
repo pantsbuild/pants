@@ -62,6 +62,7 @@ from pants.backend.docker.util_rules.docker_build_env import (
 from pants.backend.docker.util_rules.docker_build_env import rules as build_env_rules
 from pants.core.goals.package import BuiltPackage
 from pants.engine.addresses import Address
+from pants.engine.env_vars import EnvironmentVars, EnvironmentVarsRequest
 from pants.engine.fs import (
     EMPTY_DIGEST,
     EMPTY_FILE_DIGEST,
@@ -103,6 +104,7 @@ def rule_runner() -> RuleRunner:
             QueryRule(DockerOptions, []),
             QueryRule(DockerBuildArgs, [DockerBuildArgsRequest]),
             QueryRule(DockerBuildEnvironment, [DockerBuildEnvironmentRequest]),
+            QueryRule(EnvironmentVars, [EnvironmentVarsRequest]),
         ],
         target_types=[DockerImageTarget],
     )
@@ -231,6 +233,9 @@ def assert_build_process(
             "pants.backend.docker.util_rules.docker_build_context.create_docker_build_context": build_context_mock,
             "pants.engine.internals.graph.resolve_target": lambda _: WrappedTarget(tgt),
             "pants.backend.docker.goals.package_image.get_image_refs": lambda _: image_refs,
+            "pants.core.util_rules.env_vars.environment_vars_subset": lambda req: rule_runner.request(
+                EnvironmentVars, [req]
+            ),
         },
         union_membership=_create_union_membership(),
         show_warnings=False,
@@ -1518,6 +1523,112 @@ def test_docker_build_secrets_option(rule_runner: RuleRunner) -> None:
         rule_runner,
         Address("docker/test", target_name="img1"),
         build_process_assertions=check_build_process,
+    )
+
+
+def test_docker_build_secrets_env_option(rule_runner: RuleRunner) -> None:
+    rule_runner.write_files(
+        {
+            "docker/test/BUILD": dedent(
+                """\
+                docker_image(
+                  name="img1",
+                  secrets={
+                    "system-secret": "/var/run/secrets/mysecret",
+                    "explicit-file": {"src": "./mysecret"},
+                    "my-token": {"env": "MY_TOKEN"},
+                    "unset-token": {"env": "UNSET_TOKEN"},
+                  }
+                )
+                """
+            ),
+        }
+    )
+
+    def run_with_secret_value(secret_value: str | None) -> DockerImageBuildProcess:
+        env = {"UNRELATED_VAR": "ignore-me", "DOCKER_HOST": "tcp://localhost:2375"}
+        if secret_value is not None:
+            env["MY_TOKEN"] = secret_value
+        rule_runner.set_options(["--docker-env-vars=DOCKER_HOST"], env=env)
+        return assert_build_process(
+            rule_runner,
+            Address("docker/test", target_name="img1"),
+        )
+
+    result1 = run_with_secret_value("secret-value-1")
+    assert result1.process.argv == (
+        "/dummy/docker",
+        "build",
+        "--pull=False",
+        "--secret",
+        "id=system-secret,src=/var/run/secrets/mysecret",
+        "--secret",
+        f"id=explicit-file,src={rule_runner.build_root}/docker/test/mysecret",
+        "--secret",
+        "id=my-token,env=MY_TOKEN",
+        "--secret",
+        "id=unset-token,env=UNSET_TOKEN",
+        "--tag",
+        "img1:latest",
+        "--file",
+        "docker/test/Dockerfile",
+        ".",
+    )
+    assert result1.process.env == FrozenDict(
+        {
+            "DOCKER_HOST": "tcp://localhost:2375",
+            "MY_TOKEN": "secret-value-1",
+            "__UPSTREAM_IMAGE_IDS": "",
+        }
+    )
+    # Secret env vars must not leak into DockerBuildContext.build_env.
+    assert result1.context.build_env.environment == FrozenDict(
+        {"DOCKER_HOST": "tcp://localhost:2375"}
+    )
+
+    # Rotating or unsetting a secret env var must not change {pants.hash}.
+    hash_source = InterpolationContext.TextSource(options_scope="test")
+    hash1 = result1.context.interpolation_context.format("{pants.hash}", source=hash_source)
+    result2 = run_with_secret_value("secret-value-2")
+    assert result2.process.env["MY_TOKEN"] == "secret-value-2"
+    assert hash1 == result2.context.interpolation_context.format("{pants.hash}", source=hash_source)
+
+    result_unset = run_with_secret_value(None)
+    assert "MY_TOKEN" not in result_unset.process.env
+    assert hash1 == result_unset.context.interpolation_context.format(
+        "{pants.hash}", source=hash_source
+    )
+
+
+def test_docker_build_secrets_env_overridden_by_docker_env_vars(rule_runner: RuleRunner) -> None:
+    rule_runner.set_options(
+        ["--docker-env-vars=MY_TOKEN=explicit-override"],
+        env={"MY_TOKEN": "host-value"},
+    )
+    rule_runner.write_files(
+        {
+            "docker/test/BUILD": dedent(
+                """\
+                docker_image(
+                  name="img1",
+                  secrets={
+                    "my-token": {"env": "MY_TOKEN"},
+                  }
+                )
+                """
+            ),
+        }
+    )
+
+    result = assert_build_process(
+        rule_runner,
+        Address("docker/test", target_name="img1"),
+    )
+    assert result.process.env == FrozenDict(
+        {
+            "MY_TOKEN": "explicit-override",
+            "__UPSTREAM_IMAGE_IDS": "",
+        }
     )
 
 
