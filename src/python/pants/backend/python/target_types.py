@@ -1091,6 +1091,7 @@ _PEX_BINARY_COMMON_FIELDS = (
     PexVenvHermeticScripts,
     PexExtraBuildArgsField,
     RestartableField,
+    UvPlatformsField,
 )
 
 _PEX_SCIE_BINARY_FIELDS = (
