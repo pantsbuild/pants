@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 import shlex
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -60,7 +61,7 @@ from pants.engine.target import (
     Target,
     WrappedTargetRequest,
 )
-from pants.engine.unions import UnionRule
+from pants.engine.unions import UnionMembership, UnionRule, union
 from pants.option import custom_types
 from pants.option.global_options import GlobalOptions, KeepSandboxes
 from pants.option.option_types import OptionInfo, collect_options_info
@@ -588,13 +589,37 @@ async def determine_all_environments(
     )
 
 
-async def _maybe_add_docker_image_id(image_name: str, platform: Platform, address: Address) -> str:
+@union(in_scope_types=[EnvironmentName])
+@dataclass(frozen=True)
+class DockerImagePullEnvironmentRequest:
+    """Union hook allowing backends (such as `pants.backend.docker`) to provide environment
+    variables used when pulling `docker_environment` images."""
+
+
+@dataclass(frozen=True)
+class DockerImagePullEnvironment:
+    env: FrozenDict[str, str]
+
+
+@rule(polymorphic=True)
+async def get_docker_image_pull_environment(
+    req: DockerImagePullEnvironmentRequest, env_name: EnvironmentName
+) -> DockerImagePullEnvironment:
+    raise NotImplementedError()
+
+
+async def _maybe_add_docker_image_id(
+    image_name: str,
+    platform: Platform,
+    address: Address,
+    env: FrozenDict[str, str] = FrozenDict(),
+) -> str:
     # If the image name appears to be just an image ID, just return it as-is.
     if image_name.startswith("sha256:"):
         return image_name
 
     # If the image name contains an appended image ID, validate it and ensure the image is pulled
-    # locally with the client session's credentials before returning.
+    # locally with the configured credentials before returning.
     if "@" in image_name:
         image_name_part, _, maybe_image_id = image_name.rpartition("@")
         if not maybe_image_id.startswith("sha256:"):
@@ -607,6 +632,7 @@ async def _maybe_add_docker_image_id(image_name: str, platform: Platform, addres
             DockerResolveImageRequest(
                 image_name=image_name,
                 platform=platform.name,
+                env=env,
             )
         )
         return image_name
@@ -616,6 +642,7 @@ async def _maybe_add_docker_image_id(image_name: str, platform: Platform, addres
         DockerResolveImageRequest(
             image_name=image_name,
             platform=platform.name,
+            env=env,
         )
     )
 
@@ -632,6 +659,8 @@ async def extract_process_config_from_environment(
     global_options: GlobalOptions,
     keep_sandboxes: KeepSandboxes,
     environments_subsystem: EnvironmentsSubsystem,
+    local_environment_name: ChosenLocalEnvironmentName,
+    union_membership: UnionMembership,
 ) -> ProcessExecutionEnvironment:
     docker_image = None
     remote_execution = False
@@ -652,7 +681,30 @@ async def extract_process_config_from_environment(
         # If a docker image name is provided, convert to an image ID so caching works properly.
         # TODO(17104): Append image ID instead to the image name.
         if docker_image is not None:
-            docker_image = await _maybe_add_docker_image_id(docker_image, platform, tgt.val.address)
+            pull_env_dict: dict[str, str] = {}
+            if not docker_image.startswith("sha256:"):
+                pull_env_requests = union_membership.get(DockerImagePullEnvironmentRequest)
+                if pull_env_requests:
+                    pull_envs = await concurrently(
+                        get_docker_image_pull_environment(
+                            **implicitly(
+                                {
+                                    req_cls(): DockerImagePullEnvironmentRequest,
+                                    local_environment_name.val: EnvironmentName,
+                                }
+                            )
+                        )
+                        for req_cls in pull_env_requests
+                    )
+                    for pull_env in pull_envs:
+                        for key, val in pull_env.env.items():
+                            if key == "PATH" and key in pull_env_dict and val:
+                                pull_env_dict[key] = os.pathsep.join((pull_env_dict[key], val))
+                            else:
+                                pull_env_dict[key] = val
+            docker_image = await _maybe_add_docker_image_id(
+                docker_image, platform, tgt.val.address, FrozenDict(pull_env_dict)
+            )
 
         remote_execution = tgt.val.has_field(RemotePlatformField)
         if remote_execution:

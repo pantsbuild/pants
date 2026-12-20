@@ -19,6 +19,28 @@ pub fn register(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+fn merge_credential_env(
+    mut base_env: BTreeMap<String, String>,
+    extra_env: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    for (key, value) in extra_env {
+        if key == "PATH" {
+            let merged_path = match base_env.get("PATH") {
+                Some(existing) if !existing.is_empty() && !value.is_empty() => {
+                    let sep = if cfg!(windows) { ";" } else { ":" };
+                    format!("{value}{sep}{existing}")
+                }
+                Some(existing) if value.is_empty() => existing.clone(),
+                _ => value,
+            };
+            base_env.insert(key, merged_path);
+        } else {
+            base_env.insert(key, value);
+        }
+    }
+    base_env
+}
+
 fn extract_str_mapping(obj: &Bound<'_, pyo3::PyAny>) -> PyResult<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
     for item in obj.call_method0("items")?.try_iter()? {
@@ -42,11 +64,13 @@ fn docker_resolve_image(docker_request: Value) -> PyGeneratorResponseNativeCall 
             let py_docker_request = docker_request.bind(py);
             let image_name: String = externs::getattr(py_docker_request, "image_name").unwrap();
             let platform: String = externs::getattr(py_docker_request, "platform").unwrap();
+            let extra_env: BTreeMap<String, String> =
+                externs::getattr_from_str_frozendict(py_docker_request, "env");
 
-            // Use the current client session's CompleteEnvironmentVars rather than pantsd's
-            // scrubbed process env, so credential helper env vars such as CLOUDSDK_CONFIG, AWS_*,
-            // and updated DOCKER_CONFIG/PATH are available.
-            let credential_env: BTreeMap<String, String> = py
+            // Use the current client session's CompleteEnvironmentVars as the base environment
+            // rather than pantsd's scrubbed process env, so credential helper env vars such as
+            // CLOUDSDK_CONFIG, AWS_*, and updated DOCKER_CONFIG/PATH are available.
+            let base_env: BTreeMap<String, String> = py
                 .import("pants.engine.env_vars")
                 .and_then(|m| m.getattr("CompleteEnvironmentVars"))
                 .and_then(|cls| session_values.bind(py).call_method1("get", (cls,)))
@@ -65,6 +89,7 @@ fn docker_resolve_image(docker_request: Value) -> PyGeneratorResponseNativeCall 
                         .collect()
                 });
 
+            let credential_env = merge_credential_env(base_env, extra_env);
             (image_name, platform, credential_env)
         });
 
