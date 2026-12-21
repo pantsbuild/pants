@@ -137,8 +137,13 @@ def test_pull_uses_docker_subsystem_env_and_search_paths(
 
     # Neither os.environ nor the client session env has DOCKER_CONFIG, CLOUDSDK_CONFIG, or
     # helper_bin on PATH; they come exclusively from [docker].env_vars and
-    # [docker].executable_search_paths.
-    bare_client_env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "empty_home")}
+    # [docker].executable_search_paths. Include an unrelated surrogate-escaped non-UTF-8 value
+    # to verify both session and request env extraction skip unconvertible entries without panicking.
+    bare_client_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path / "empty_home"),
+        "UNRELATED_NON_UTF8": "bad\udcffval",
+    }
     pinned_image = f"localhost:5000/my-proj/pinned-img@{IMAGE_ID}"
 
     with hermetic_environment_as(*_PRESERVED_ENV_VARS, DOCKER_HOST=mock_docker_daemon.docker_host):
@@ -173,7 +178,7 @@ def test_pull_uses_docker_subsystem_env_and_search_paths(
         rule_runner.set_options(
             [
                 '--environments-preview-names={"tagged": "//:tagged", "pinned": "//:pinned"}',
-                f'--docker-env-vars=["DOCKER_CONFIG={docker_cfg}", "CLOUDSDK_CONFIG={gcloud_cfg}"]',
+                f'--docker-env-vars=["DOCKER_CONFIG={docker_cfg}", "CLOUDSDK_CONFIG={gcloud_cfg}", "UNRELATED_NON_UTF8"]',
                 f'--docker-executable-search-paths=["{helper_bin}", "<PATH>"]',
             ],
             env=bare_client_env,

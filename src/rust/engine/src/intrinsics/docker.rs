@@ -64,8 +64,10 @@ fn docker_resolve_image(docker_request: Value) -> PyGeneratorResponseNativeCall 
             let py_docker_request = docker_request.bind(py);
             let image_name: String = externs::getattr(py_docker_request, "image_name").unwrap();
             let platform: String = externs::getattr(py_docker_request, "platform").unwrap();
-            let extra_env: BTreeMap<String, String> =
-                externs::getattr_from_str_frozendict(py_docker_request, "env");
+            let extra_env: BTreeMap<String, String> = py_docker_request
+                .getattr("env")
+                .and_then(|v| extract_str_mapping(&v))
+                .unwrap_or_default();
 
             // Use the current client session's CompleteEnvironmentVars as the base environment
             // rather than pantsd's scrubbed process env, so credential helper env vars such as
