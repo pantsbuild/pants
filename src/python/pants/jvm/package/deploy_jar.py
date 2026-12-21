@@ -32,7 +32,6 @@ from pants.jvm.jar_tool.jar_tool import JarToolRequest, run_jar_tool
 from pants.jvm.jar_tool.jar_tool import rules as jar_tool_rules
 from pants.jvm.shading.rules import ShadeJarRequest, shade_jar
 from pants.jvm.shading.rules import rules as shaded_jar_rules
-from pants.jvm.strip_jar.strip_jar import StripJarRequest, strip_jar
 from pants.jvm.subsystems import JvmSubsystem
 from pants.jvm.target_types import (
     DeployJarDuplicatePolicyField,
@@ -112,9 +111,9 @@ async def package_deploy_jar(
     """
     Constructs a deploy ("fat") JAR file by
     1. Resolving/compiling a Classpath for the `root_address` target,
-    2. Creating a deploy jar with a valid ZIP index and deduplicated entries
-    3. (optionally) Stripping the jar of all metadata that may cause it to be non-reproducible (https://reproducible-builds.org)
-    4. (optionally) Apply shading rules to the bytecode inside the jar file
+    2. Creating a deploy jar with a valid ZIP index and deduplicated entries, (optionally) stripped
+       of all metadata that may cause it to be non-reproducible (https://reproducible-builds.org)
+    3. (optionally) Apply shading rules to the bytecode inside the jar file
     """
 
     if field_set.main_class.value is None:
@@ -145,28 +144,15 @@ async def package_deploy_jar(
             skip=[*(jvm.deploy_jar_exclude_files or []), *(field_set.exclude_files.value or [])],
             compress=True,
             multi_release=field_set.multi_release.value,
+            normalize=jvm.reproducible_jars,
         ),
         **implicitly(),
     )
 
-    #
-    # 3. Strip the JAR from  all non-reproducible metadata if requested so
-    #
-    if jvm.reproducible_jars:
-        jar_digest = await strip_jar(
-            **implicitly(
-                StripJarRequest(
-                    digest=jar_digest,
-                    filenames=(output_filename.name,),
-                    remote_cache_eligible=False,
-                )
-            )
-        )
-
     jar_digest = await add_prefix(AddPrefix(jar_digest, str(output_filename.parent)))
 
     #
-    # 4. Apply shading rules
+    # 3. Apply shading rules
     #
     if field_set.shading_rules.value:
         shaded_jar = await shade_jar(

@@ -148,7 +148,7 @@ def test_resources_jar_is_deterministic(rule_runner: RuleRunner) -> None:
 
     z = ZipFile(BytesIO(contents[0].content))
     for info in z.infolist():
-        assert info.date_time == (1980, 1, 1, 0, 0, 0)
+        assert info.date_time == (2000, 1, 1, 0, 0, 0)
 
 
 @maybe_skip_jdk_test

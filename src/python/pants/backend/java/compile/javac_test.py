@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from textwrap import dedent
+from zipfile import ZipFile
 
 import pytest
 
@@ -22,6 +24,7 @@ from pants.build_graph.address import Address
 from pants.core.goals.check import CheckResult, CheckResults
 from pants.core.util_rules import config_files, source_files, system_binaries
 from pants.engine.addresses import Addresses
+from pants.engine.fs import DigestContents
 from pants.engine.internals.scheduler import ExecutionError
 from pants.engine.target import CoarsenedTargets, Targets
 from pants.jvm import jdk_rules, testutil
@@ -145,6 +148,37 @@ def test_compile_no_deps(rule_runner: RuleRunner) -> None:
         ],
     ).results
     assert set(check_results) == {CheckResult(0, "", "")}
+
+
+@maybe_skip_jdk_test
+def test_compile_reproducible_jar(rule_runner: RuleRunner) -> None:
+    rule_runner.set_options(["--jvm-reproducible-jars"], env_inherit=PYTHON_BOOTSTRAP_ENV)
+    rule_runner.write_files(
+        {
+            "BUILD": "java_sources(name='lib')",
+            "3rdparty/jvm/default.lock": EMPTY_JVM_LOCKFILE,
+            "ExampleLib.java": JAVA_LIB_SOURCE,
+        }
+    )
+    coarsened_target = expect_single_expanded_coarsened_target(
+        rule_runner, Address(spec_path="", target_name="lib")
+    )
+
+    classpath_entry = rule_runner.request(
+        ClasspathEntry,
+        [CompileJavaSourceRequest(component=coarsened_target, resolve=make_resolve(rule_runner))],
+    )
+    (jar,) = rule_runner.request(DigestContents, [classpath_entry.digest])
+    with ZipFile(BytesIO(jar.content)) as jar_file:
+        infos = jar_file.infolist()
+    assert [info.filename for info in infos] == [
+        "org/",
+        "org/pantsbuild/",
+        "org/pantsbuild/example/",
+        "org/pantsbuild/example/lib/",
+        "org/pantsbuild/example/lib/ExampleLib.class",
+    ]
+    assert {info.date_time for info in infos} == {(2000, 1, 1, 0, 0, 0)}
 
 
 @maybe_skip_jdk_test

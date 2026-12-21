@@ -218,6 +218,13 @@ public final class Main {
     @Option(name = "-compress", usage = "Compress jar entries.")
     private boolean compress;
 
+    @Option(
+        name = "-normalize",
+        usage =
+            "Write a reproducible jar: entries sorted by name, one fixed timestamp and no"
+                + " timestamp extra fields.")
+    private boolean normalize;
+
     public static class FilesOptionHandler extends ArgfileOptionHandler<FileSource> {
       public FilesOptionHandler(
           CmdLineParser parser, OptionDef option, Setter<? super FileSource> setter) {
@@ -416,7 +423,8 @@ public final class Main {
 
   private void doRun(Closer closer, final File targetJar) throws ExitException {
     JarBuilder jarBuilder =
-        closer.register(new JarBuilder(targetJar, new LoggingListener(targetJar)));
+        closer.register(
+            new JarBuilder(targetJar, new LoggingListener(targetJar), options.normalize));
 
     try {
       @Nullable Manifest mf = getManifest();
