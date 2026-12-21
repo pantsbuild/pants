@@ -901,6 +901,17 @@ class DeployJarExcludeFilesField(StringSequenceField):
     )
 
 
+class DeployJarMultiReleaseField(BoolField):
+    alias = "multi_release"
+    default = False
+    help = help_text(
+        """
+        Whether to write `Multi-Release: true` to the jar's manifest, so the JVM uses the
+        versioned entries under `META-INF/versions/`.
+        """
+    )
+
+
 class DeployJarTarget(Target):
     alias = "deploy_jar"
     core_fields = (
@@ -914,6 +925,7 @@ class DeployJarTarget(Target):
         DeployJarDuplicatePolicyField,
         DeployJarShadingRulesField,
         DeployJarExcludeFilesField,
+        DeployJarMultiReleaseField,
     )
     help = help_text(
         """

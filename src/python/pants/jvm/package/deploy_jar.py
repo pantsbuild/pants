@@ -37,6 +37,7 @@ from pants.jvm.subsystems import JvmSubsystem
 from pants.jvm.target_types import (
     DeployJarDuplicatePolicyField,
     DeployJarExcludeFilesField,
+    DeployJarMultiReleaseField,
     DeployJarShadingRulesField,
     JvmDependenciesField,
     JvmJdkField,
@@ -63,6 +64,7 @@ class DeployJarFieldSet(PackageFieldSet, RunFieldSet):
     duplicate_policy: DeployJarDuplicatePolicyField
     shading_rules: DeployJarShadingRulesField
     exclude_files: DeployJarExcludeFilesField
+    multi_release: DeployJarMultiReleaseField
 
 
 class DeployJarClasspathEntryRequest(ClasspathEntryRequest):
@@ -142,6 +144,7 @@ async def package_deploy_jar(
             ],
             skip=[*(jvm.deploy_jar_exclude_files or []), *(field_set.exclude_files.value or [])],
             compress=True,
+            multi_release=field_set.multi_release.value,
         ),
         **implicitly(),
     )
