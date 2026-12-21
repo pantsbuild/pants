@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import hashlib
+import io
+import zipfile
+from collections.abc import Iterable, Mapping
 from textwrap import dedent
 
 import pytest
@@ -15,7 +18,7 @@ from pants.backend.java.target_types import rules as target_types_rules
 from pants.build_graph.address import Address
 from pants.core.goals.package import BuiltPackage
 from pants.core.util_rules.system_binaries import BashBinary, UnzipBinary
-from pants.engine.fs import Snapshot
+from pants.engine.fs import Digest, DigestContents, FileDigest, Snapshot
 from pants.engine.process import Process, ProcessResult
 from pants.jvm import jdk_rules
 from pants.jvm.classpath import rules as classpath_rules
@@ -24,14 +27,18 @@ from pants.jvm.jdk_rules import InternalJdk, JvmProcess
 from pants.jvm.package.deploy_jar import DeployJarFieldSet
 from pants.jvm.package.deploy_jar import rules as deploy_jar_rules
 from pants.jvm.resolve import jvm_tool
-from pants.jvm.resolve.coursier_fetch import CoursierResolvedLockfile
+from pants.jvm.resolve.common import ArtifactRequirement
+from pants.jvm.resolve.coordinate import Coordinate, Coordinates
+from pants.jvm.resolve.coursier_fetch import CoursierLockfileEntry, CoursierResolvedLockfile
 from pants.jvm.resolve.coursier_test_util import EMPTY_JVM_LOCKFILE
+from pants.jvm.resolve.lockfile_metadata import JVMLockfileMetadata
 from pants.jvm.shading.rules import rules as shading_rules
 from pants.jvm.strip_jar import strip_jar
 from pants.jvm.target_types import (
     JVM_SHADING_RULE_TYPES,
     DeployJarDuplicateRule,
     DeployJarTarget,
+    JvmArtifactJarSourceField,
     JvmArtifactTarget,
 )
 from pants.jvm.testutil import maybe_skip_jdk_test
@@ -519,6 +526,91 @@ def test_deploy_jar_reproducible(rule_runner: RuleRunner) -> None:
     )
 
     assert process_result.stdout.decode() == "2000-01-01\n2000-01-01\n"
+
+
+def _jar_bytes(entries: Mapping[str, str | bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as jar:
+        for path, content in entries.items():
+            jar.writestr(path, content)
+    return buffer.getvalue()
+
+
+def _local_artifacts_lockfile(jars: Mapping[str, bytes]) -> str:
+    entries = []
+    requirements = []
+    for name, jar in jars.items():
+        coord = Coordinate(group="org.pantsbuild.example", artifact=name, version="1.0")
+        entries.append(
+            CoursierLockfileEntry(
+                coord=coord,
+                file_name=f"{coord.group}_{coord.artifact}_{coord.version}.jar",
+                direct_dependencies=Coordinates([]),
+                dependencies=Coordinates([]),
+                file_digest=FileDigest(hashlib.sha256(jar).hexdigest(), len(jar)),
+                pants_address=f"//:{name}",
+            )
+        )
+        requirements.append(
+            ArtifactRequirement(
+                coord,
+                jar=JvmArtifactJarSourceField(f"{name}.jar", Address("", target_name=name)),
+            )
+        )
+    metadata = JVMLockfileMetadata.new(requirements)
+    return metadata.add_header_to_lockfile(
+        CoursierResolvedLockfile(tuple(entries)).to_serialized(),
+        regenerate_command="N/A",
+        delimeter="#",
+    ).decode()
+
+
+def _jar_names(rule_runner: RuleRunner, digest: Digest, relpath: str) -> list[str]:
+    contents = {fc.path: fc.content for fc in rule_runner.request(DigestContents, [digest])}
+    with zipfile.ZipFile(io.BytesIO(contents[relpath])) as jar:
+        return jar.namelist()
+
+
+@maybe_skip_jdk_test
+def test_deploy_jar_module_descriptors(rule_runner: RuleRunner) -> None:
+    modular_jar = _jar_bytes(
+        {
+            "module-info.class": "",
+            "META-INF/versions/9/module-info.class": "",
+            "org/pantsbuild/modular/modular.txt": "modular",
+        }
+    )
+    rule_runner.write_files(
+        {
+            "BUILD": dedent(
+                """\
+                deploy_jar(
+                    name="example_app_deploy_jar",
+                    main="org.pantsbuild.example.Example",
+                    output_path="dave.jar",
+                    dependencies=[":modular"],
+                )
+
+                jvm_artifact(
+                    name="modular",
+                    group="org.pantsbuild.example",
+                    artifact="modular",
+                    version="1.0",
+                    jar="modular.jar",
+                )
+                """
+            ),
+            "modular.jar": modular_jar,
+            "3rdparty/jvm/default.lock": _local_artifacts_lockfile({"modular": modular_jar}),
+        }
+    )
+
+    tgt = rule_runner.get_target(Address("", target_name="example_app_deploy_jar"))
+    fat_jar = rule_runner.request(BuiltPackage, [DeployJarFieldSet.create(tgt)])
+    names = _jar_names(rule_runner, fat_jar.digest, "dave.jar")
+    assert "org/pantsbuild/modular/modular.txt" in names
+    assert "module-info.class" not in names
+    assert "META-INF/versions/9/module-info.class" not in names
 
 
 def _deploy_jar_test(
