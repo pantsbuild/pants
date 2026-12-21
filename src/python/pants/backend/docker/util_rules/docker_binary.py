@@ -11,6 +11,11 @@ from typing import cast
 
 from pants.backend.docker.subsystems.docker_options import DockerOptions
 from pants.backend.docker.util_rules.docker_build_args import DockerBuildArgs
+from pants.core.environments.rules import (
+    DockerImagePullEnvironment,
+    DockerImagePullEnvironmentRequest,
+)
+from pants.core.util_rules.env_vars import environment_vars_subset
 from pants.core.util_rules.system_binaries import (
     BinaryPath,
     BinaryPathRequest,
@@ -20,10 +25,13 @@ from pants.core.util_rules.system_binaries import (
     create_binary_shims,
     find_binary,
 )
+from pants.engine.env_vars import EnvironmentVarsRequest
 from pants.engine.fs import Digest
 from pants.engine.internals.selectors import concurrently
 from pants.engine.process import Process, ProcessCacheScope
 from pants.engine.rules import collect_rules, implicitly, rule
+from pants.engine.unions import UnionRule
+from pants.util.frozendict import FrozenDict
 from pants.util.logging import LogLevel
 from pants.util.strutil import pluralize
 
@@ -246,5 +254,32 @@ async def get_docker(
     )
 
 
+@dataclass(frozen=True)
+class DockerBackendImagePullEnvironmentRequest(DockerImagePullEnvironmentRequest):
+    pass
+
+
+@rule(desc="Determining Docker environment for pulling images", level=LogLevel.DEBUG)
+async def get_docker_backend_image_pull_environment(
+    _request: DockerBackendImagePullEnvironmentRequest,
+    docker_options_env_aware: DockerOptions.EnvironmentAware,
+) -> DockerImagePullEnvironment:
+    env = dict(
+        await environment_vars_subset(
+            EnvironmentVarsRequest(docker_options_env_aware.env_vars), **implicitly()
+        )
+    )
+    search_path = os.pathsep.join(docker_options_env_aware.executable_search_path)
+    if search_path:
+        existing_path = env.get("PATH")
+        env["PATH"] = (
+            os.pathsep.join((search_path, existing_path)) if existing_path else search_path
+        )
+    return DockerImagePullEnvironment(FrozenDict(env))
+
+
 def rules():
-    return collect_rules()
+    return (
+        *collect_rules(),
+        UnionRule(DockerImagePullEnvironmentRequest, DockerBackendImagePullEnvironmentRequest),
+    )

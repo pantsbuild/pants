@@ -16,6 +16,8 @@ from pants.core.environments.rules import (
     AllEnvironmentTargets,
     AmbiguousEnvironmentError,
     ChosenLocalEnvironmentName,
+    DockerImagePullEnvironment,
+    DockerImagePullEnvironmentRequest,
     EnvironmentName,
     EnvironmentNameRequest,
     NoFallbackEnvironmentError,
@@ -41,15 +43,17 @@ from pants.core.environments.target_types import (
     RemoteExtraPlatformPropertiesField,
 )
 from pants.engine.environment import LOCAL_ENVIRONMENT_MATCHER, ChosenLocalWorkspaceEnvironmentName
-from pants.engine.internals.docker import DockerResolveImageResult
+from pants.engine.internals.docker import DockerResolveImageRequest, DockerResolveImageResult
 from pants.engine.platform import Platform
 from pants.engine.process import ProcessCacheScope
 from pants.engine.target import FieldSet, OptionalSingleSourceField, Target
+from pants.engine.unions import UnionMembership, UnionRule
 from pants.option.global_options import GlobalOptions, KeepSandboxes
 from pants.option.option_types import ShellStrListOption
 from pants.option.subsystem import Subsystem
 from pants.testutil.option_util import create_subsystem
 from pants.testutil.rule_runner import QueryRule, RuleRunner, engine_error, run_rule_with_mocks
+from pants.util.frozendict import FrozenDict
 
 
 @pytest.fixture
@@ -109,6 +113,8 @@ def test_extract_process_config_from_environment() -> None:
                 global_options,
                 keep_sandboxes,
                 env_subsystem,
+                ChosenLocalEnvironmentName(EnvironmentName(None)),
+                UnionMembership.empty(),
             ],
             mock_calls={
                 "pants.engine.intrinsics.docker_resolve_image": lambda req: DockerResolveImageResult(
@@ -188,6 +194,72 @@ def test_extract_process_config_from_environment() -> None:
         expected_docker_image=None,
         expected_remote_execution_extra_platform_properties=[("field_k", "v")],
     )
+
+
+@pytest.mark.parametrize(
+    ("image", "expected_image", "expect_resolve"),
+    [
+        ("us-docker.pkg.dev/proj/img:latest", "sha256:resolved123", True),
+        (
+            "us-docker.pkg.dev/proj/img@sha256:deadbeef",
+            "us-docker.pkg.dev/proj/img@sha256:deadbeef",
+            True,
+        ),
+        ("sha256:alreadyresolved", "sha256:alreadyresolved", False),
+    ],
+)
+def test_extract_process_config_docker_pull_env(
+    image: str, expected_image: str, expect_resolve: bool
+) -> None:
+    class TestPullEnvRequest(DockerImagePullEnvironmentRequest):
+        pass
+
+    pull_env = FrozenDict({"DOCKER_CONFIG": "/custom/docker", "PATH": "/custom/bin"})
+    seen_requests: list[DockerResolveImageRequest] = []
+
+    def mock_resolve(req: DockerResolveImageRequest) -> DockerResolveImageResult:
+        seen_requests.append(req)
+        return DockerResolveImageResult("sha256:resolved123")
+
+    result = run_rule_with_mocks(
+        extract_process_config_from_environment,
+        rule_args=[
+            EnvironmentTarget(
+                "docker",
+                DockerEnvironmentTarget({DockerImageField.alias: image}, Address("dir")),
+            ),
+            Platform.linux_arm64,
+            create_subsystem(
+                GlobalOptions,
+                remote_execution=False,
+                remote_execution_extra_platform_properties=[],
+            ),
+            KeepSandboxes.never,
+            create_subsystem(EnvironmentsSubsystem, names={"docker": "//:docker"}),
+            ChosenLocalEnvironmentName(EnvironmentName(None)),
+            UnionMembership.from_rules(
+                [UnionRule(DockerImagePullEnvironmentRequest, TestPullEnvRequest)]
+            ),
+        ],
+        mock_calls={
+            "pants.core.environments.rules.get_docker_image_pull_environment": (
+                lambda _req, _env: DockerImagePullEnvironment(pull_env)
+            ),
+            "pants.engine.intrinsics.docker_resolve_image": mock_resolve,
+        },
+    )
+
+    assert result.docker_image == expected_image
+    expected_reqs = (
+        [
+            DockerResolveImageRequest(
+                image_name=image, platform=Platform.linux_arm64.name, env=pull_env
+            )
+        ]
+        if expect_resolve
+        else []
+    )
+    assert seen_requests == expected_reqs
 
 
 def test_all_environments(rule_runner: RuleRunner) -> None:

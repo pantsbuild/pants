@@ -26,6 +26,8 @@ once_cell = { workspace = true }
 process_execution = { path = ".." }
 hashing = { path = "../../hashing" }
 bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 shell-quote = { workspace = true }
 
 [dev-dependencies]
