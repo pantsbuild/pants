@@ -53,7 +53,8 @@ function exec_pants_bare() {
     echo "Will launch debugpy server at '127.0.0.1:5678' waiting for client connection."
   fi
 
-  if [ -z "${PANTS_NO_NATIVE_CLIENT}" ]; then
+  # The native client can answer some goals itself, which would skip the debugger or wrapper.
+  if [ -z "${PANTS_NO_NATIVE_CLIENT}" ] && [ -z "${PANTS_DEBUG}" ] && [ -z "${PANTS_PREPEND_ARGS:-}" ]; then
     set +e
     "${NATIVE_CLIENT_BINARY}" "$@"
     result=$?

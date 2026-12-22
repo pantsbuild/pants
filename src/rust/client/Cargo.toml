@@ -11,15 +11,23 @@ path = "src/main.rs"
 
 [dependencies]
 env_logger = { workspace = true }
+fs = { path = "../fs" }
+glob = { workspace = true }
+ignore = { workspace = true }
 grpc_util = { path = "../grpc_util" }
 log = { workspace = true }
 nailgun = { path = "../nailgun" }
 nix = { workspace = true }
+parking_lot = { workspace = true }
 options = { path = "../options" }
 pantsd = { path = "../pantsd" }
 strum = { workspace = true }
 strum_macros = { workspace = true }
+task_executor = { path = "../task_executor" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-std", "io-util"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
