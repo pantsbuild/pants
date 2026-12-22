@@ -7,6 +7,7 @@ import logging
 from pants.core.goals.run import RunRequest
 from pants.core.util_rules.system_binaries import rules as system_binaries_rules
 from pants.engine.rules import collect_rules, implicitly, rule
+from pants.engine.target import InvalidFieldException
 from pants.jvm.classpath import rules as classpath_rules
 from pants.jvm.jdk_rules import JdkRequest, JvmProcess, jvm_process, prepare_jdk_environment
 from pants.jvm.jdk_rules import rules as jdk_rules
@@ -27,7 +28,11 @@ async def create_deploy_jar_run_request(
     )
 
     main_class = field_set.main_class.value
-    assert main_class is not None
+    if main_class is None:
+        raise InvalidFieldException(
+            f"The `deploy_jar` target {field_set.address} has no `{field_set.main_class.alias}`, "
+            "so it cannot be run."
+        )
 
     package = await package_deploy_jar(**implicitly(field_set))
     assert len(package.artifacts) == 1

@@ -26,6 +26,7 @@ from pants.jvm.compile import rules as jvm_compile_rules
 from pants.jvm.resolve.coursier_fetch import select_coursier_resolve_for_targets
 from pants.jvm.resolve.key import CoursierResolveKey
 from pants.util.logging import LogLevel
+from pants.util.ordered_set import FrozenOrderedSet
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,26 @@ class Classpath:
     def root_immutable_inputs_args(self, *, prefix: str = "") -> Iterator[str]:
         """Returns root relative filenames for the given entries to be used as immutable_inputs."""
         return ClasspathEntry.immutable_inputs_args(self.entries, prefix=prefix)
+
+    def jars(self, *, include_first_party: bool, include_third_party: bool) -> ClasspathJars:
+        """The transitive first-party jars, third-party jars, or both, in classpath order."""
+        entries = tuple(
+            entry
+            for entry in ClasspathEntry.closure(self.entries)
+            if (include_third_party if entry.third_party else include_first_party)
+        )
+        return ClasspathJars(
+            digests=tuple(entry.digest for entry in entries),
+            filenames=FrozenOrderedSet(f for entry in entries for f in entry.filenames),
+        )
+
+
+@dataclass(frozen=True)
+class ClasspathJars:
+    """The jars of a Classpath: their digests to merge, and their filenames in classpath order."""
+
+    digests: tuple[Digest, ...]
+    filenames: FrozenOrderedSet[str]
 
 
 @rule

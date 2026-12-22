@@ -554,12 +554,14 @@ def _jar(
     *,
     dependencies: Iterable[ClasspathEntry] = (),
     exports: Iterable[ClasspathEntry] = (),
+    third_party: bool = False,
 ) -> ClasspathEntry:
     return ClasspathEntry(
         Digest(hashlib.sha256(name.encode()).hexdigest(), len(name)),
         (f"{name}.jar",),
         dependencies=dependencies,
         exports=exports,
+        third_party=third_party,
     )
 
 
@@ -632,6 +634,39 @@ def test_transitive_covers_the_closure() -> None:
     assert list(ClasspathEntry.args([app])) == ["app.jar"]
 
 
+def test_jars_of_each_kind_in_classpath_order() -> None:
+    netty = _jar("netty", third_party=True)
+    zio = _jar("zio", exports=[netty], third_party=True)
+    zio_json = _jar("zio-json", exports=[_jar("zio", third_party=True)], third_party=True)
+    core = _jar("core")
+    lib = _jar("lib", dependencies=[core], exports=[zio])
+    app = _jar("app", dependencies=[lib, zio_json])
+    classpath = Classpath((app,), CoursierResolveKey("example", "path", EMPTY_DIGEST))
+
+    everything = classpath.jars(include_first_party=True, include_third_party=True)
+    assert everything.digests == tuple(classpath.digests())
+    assert list(everything.filenames) == list(classpath.args())
+    assert list(everything.filenames) == [
+        "app.jar",
+        "lib.jar",
+        "zio.jar",
+        "netty.jar",
+        "zio-json.jar",
+        "core.jar",
+    ]
+
+    first_party = classpath.jars(include_first_party=True, include_third_party=False)
+    assert list(first_party.filenames) == ["app.jar", "lib.jar", "core.jar"]
+    assert first_party.digests == (app.digest, lib.digest, core.digest)
+
+    third_party = classpath.jars(include_first_party=False, include_third_party=True)
+    assert list(third_party.filenames) == ["zio.jar", "netty.jar", "zio-json.jar"]
+    assert set(third_party.digests) == {zio.digest, netty.digest, zio_json.digest}
+
+    neither = classpath.jars(include_first_party=False, include_third_party=False)
+    assert not neither.digests and not neither.filenames
+
+
 def test_merge_keeps_exports() -> None:
     scala_library = _jar("scala-library")
     zio = _jar("zio", exports=[scala_library])
@@ -644,9 +679,19 @@ def test_merge_keeps_exports() -> None:
     assert merged.exports == FrozenOrderedSet([scala_library])
 
 
+def test_merge_is_third_party_only_if_every_entry_is() -> None:
+    app = _jar("app")
+    zio = _jar("zio", third_party=True)
+    netty = _jar("netty", third_party=True)
+
+    assert ClasspathEntry.merge(EMPTY_DIGEST, [zio, netty]).third_party
+    assert not ClasspathEntry.merge(EMPTY_DIGEST, [app, zio]).third_party
+
+
 def test_classpath_entry_equality() -> None:
     assert _jar("a") == _jar("a")
     assert _jar("a") != _jar("b")
+    assert _jar("a") != _jar("a", third_party=True)
 
     assert _jar("app", dependencies=[_jar("a")]) == _jar("app", dependencies=[_jar("a")])
     assert _jar("app", dependencies=[_jar("a")]) != _jar("app", dependencies=[_jar("b")])
@@ -672,7 +717,7 @@ def test_classpath_entry_equality() -> None:
         extra: int
 
     def with_extra(extra: int) -> WithExtra:
-        return WithExtra(EMPTY_DIGEST, (), FrozenOrderedSet(), FrozenOrderedSet(), extra)
+        return WithExtra(EMPTY_DIGEST, (), FrozenOrderedSet(), FrozenOrderedSet(), False, extra)
 
     assert hash(with_extra(-1)) == hash(with_extra(-2))
     assert with_extra(-1) == with_extra(-1)
@@ -689,7 +734,7 @@ def test_classpath_entry_equality() -> None:
                 raise ValueError(self.extra)
 
     def validates(extra: int) -> Validates:
-        return Validates(EMPTY_DIGEST, (), FrozenOrderedSet(), FrozenOrderedSet(), extra)
+        return Validates(EMPTY_DIGEST, (), FrozenOrderedSet(), FrozenOrderedSet(), False, extra)
 
     assert validates(1) in {validates(1)}
     assert _jar("app", dependencies=[validates(1)]) == _jar("app", dependencies=[validates(1)])

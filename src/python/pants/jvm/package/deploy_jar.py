@@ -36,6 +36,9 @@ from pants.jvm.subsystems import JvmSubsystem
 from pants.jvm.target_types import (
     DeployJarDuplicatePolicyField,
     DeployJarExcludeFilesField,
+    DeployJarIncludeFirstPartyField,
+    DeployJarIncludeThirdPartyField,
+    DeployJarManifestClassPathField,
     DeployJarMultiReleaseField,
     DeployJarShadingRulesField,
     JvmDependenciesField,
@@ -64,6 +67,9 @@ class DeployJarFieldSet(PackageFieldSet, RunFieldSet):
     shading_rules: DeployJarShadingRulesField
     exclude_files: DeployJarExcludeFilesField
     multi_release: DeployJarMultiReleaseField
+    include_third_party: DeployJarIncludeThirdPartyField
+    include_first_party: DeployJarIncludeFirstPartyField
+    manifest_class_path: DeployJarManifestClassPathField
 
 
 class DeployJarClasspathEntryRequest(ClasspathEntryRequest):
@@ -116,15 +122,16 @@ async def package_deploy_jar(
     3. (optionally) Apply shading rules to the bytecode inside the jar file
     """
 
-    if field_set.main_class.value is None:
-        raise Exception("Needs a `main` argument")
-
     #
     # 1. Produce thin JARs containing the transitive classpath
     #
 
     classpath = await classpath_get(**implicitly(Addresses([field_set.address])))
-    classpath_digest = await merge_digests(MergeDigests(classpath.digests()))
+    jars = classpath.jars(
+        include_first_party=field_set.include_first_party.value,
+        include_third_party=field_set.include_third_party.value,
+    )
+    classpath_digest = await merge_digests(MergeDigests(jars.digests))
 
     #
     # 2. Use Pants' JAR tool to build a runnable fat JAR
@@ -136,7 +143,7 @@ async def package_deploy_jar(
             jar_name=output_filename.name,
             digest=classpath_digest,
             main_class=field_set.main_class.value,
-            jars=classpath.args(),
+            jars=jars.filenames,
             policies=[
                 (rule.pattern, rule.action)
                 for rule in field_set.duplicate_policy.value_or_default()
@@ -145,6 +152,7 @@ async def package_deploy_jar(
             compress=True,
             multi_release=field_set.multi_release.value,
             normalize=jvm.reproducible_jars,
+            classpath_entries=field_set.manifest_class_path.url_encoded(),
         ),
         **implicitly(),
     )

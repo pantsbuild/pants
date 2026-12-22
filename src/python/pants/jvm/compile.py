@@ -266,6 +266,8 @@ class ClasspathEntry:
     jars). `digest` and `filenames` exclude them; `export_closure`, `args`,
     `immutable_inputs(_args)` and `closure` include them.
 
+    `third_party` is true for an entry fetched from a resolve's lockfile.
+
     This class additionally keeps filenames in order to preserve classpath ordering for the
     `classpath_arg` method: although Digests encode filenames, they are stored sorted.
 
@@ -284,6 +286,7 @@ class ClasspathEntry:
     filenames: tuple[str, ...]
     dependencies: FrozenOrderedSet[ClasspathEntry]
     exports: FrozenOrderedSet[ClasspathEntry]
+    third_party: bool
 
     def __init__(
         self,
@@ -291,11 +294,13 @@ class ClasspathEntry:
         filenames: Iterable[str] = (),
         dependencies: Iterable[ClasspathEntry] = (),
         exports: Iterable[ClasspathEntry] = (),
+        third_party: bool = False,
     ):
         object.__setattr__(self, "digest", digest)
         object.__setattr__(self, "filenames", tuple(filenames))
         object.__setattr__(self, "dependencies", FrozenOrderedSet(dependencies))
         object.__setattr__(self, "exports", FrozenOrderedSet(exports))
+        object.__setattr__(self, "third_party", third_party)
 
     @classmethod
     def merge(cls, digest: Digest, entries: Iterable[ClasspathEntry]) -> ClasspathEntry:
@@ -306,6 +311,7 @@ class ClasspathEntry:
             (f for cpe in entries for f in cpe.filenames),
             (d for cpe in entries for d in cpe.dependencies),
             (e for cpe in entries for e in cpe.exports),
+            third_party=all(cpe.third_party for cpe in entries),
         )
 
     @classmethod
@@ -392,7 +398,9 @@ class ClasspathEntry:
 
     @cached_property
     def _hashcode(self) -> int:
-        return hash((self.digest, self.filenames, self.dependencies, self.exports))
+        return hash(
+            (self.digest, self.filenames, self.dependencies, self.exports, self.third_party)
+        )
 
     def _eq_helper(self, other: ClasspathEntry, equal_items: set[tuple[int, int]]) -> bool:
         key = (id(self), id(other))
@@ -404,6 +412,7 @@ class ClasspathEntry:
             and self._hashcode == other._hashcode
             and self.digest == other.digest
             and self.filenames == other.filenames
+            and self.third_party == other.third_party
             and len(self.dependencies) == len(other.dependencies)
             and len(self.exports) == len(other.exports)
             and all(

@@ -644,7 +644,9 @@ async def coursier_fetch_one_coord(
         raise CoursierError(
             f"Coursier fetch for '{resolved_coord}' succeeded, but fetched artifact {file_digest} did not match the expected artifact: {request.file_digest}."
         )
-    return ClasspathEntry(digest=stripped_digest, filenames=(classpath_dest_name,))
+    return ClasspathEntry(
+        digest=stripped_digest, filenames=(classpath_dest_name,), third_party=True
+    )
 
 
 @rule(desc="Fetch with coursier")
@@ -683,6 +685,7 @@ async def fetch_with_coursier(request: CoursierFetchRequest) -> FallibleClasspat
             root_classpath_entry.digest,
             root_classpath_entry.filenames,
             exports=transitive_classpath_entries,
+            third_party=True,
         ),
         exit_code=0,
     )
