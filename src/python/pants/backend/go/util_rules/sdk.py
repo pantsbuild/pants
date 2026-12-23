@@ -15,6 +15,9 @@ from pants.core.util_rules.env_vars import environment_vars_subset
 from pants.core.util_rules.system_binaries import (
     BashBinary,
     BinaryShimsRequest,
+    ChmodBinary,
+    CpBinary,
+    MvBinary,
     create_binary_shims,
 )
 from pants.engine.env_vars import EnvironmentVarsRequest
@@ -89,7 +92,9 @@ class GoSdkRunSetup:
 
 
 @rule
-async def go_sdk_invoke_setup(goroot: GoRoot) -> GoSdkRunSetup:
+async def go_sdk_invoke_setup(
+    goroot: GoRoot, cp: CpBinary, mv: MvBinary, chmod: ChmodBinary
+) -> GoSdkRunSetup:
     # Note: The `go` tool requires GOPATH to be an absolute path which can only be resolved
     # from within the execution sandbox. Thus, this code uses a bash script to be able to resolve
     # absolute paths inside the sandbox.
@@ -108,9 +113,9 @@ async def go_sdk_invoke_setup(goroot: GoRoot) -> GoSdkRunSetup:
             if [ -n "${GoSdkRunSetup.WRITABLE_INPUTS_ENV}" ]; then
               printf '%s\n' "${GoSdkRunSetup.WRITABLE_INPUTS_ENV}" | while IFS= read -r f; do
                 tmp="${{f}}.__pants_writable__"
-                /bin/cp "$f" "$tmp" || exit 1
-                /bin/mv "$tmp" "$f" || exit 1
-                /bin/chmod u+w "$f" || exit 1
+                "{cp.path}" "$f" "$tmp" || exit 1
+                "{mv.path}" "$tmp" "$f" || exit 1
+                "{chmod.path}" u+w "$f" || exit 1
               done || exit 1
             fi
             if [ -n "${GoSdkRunSetup.SANDBOX_ROOT_ENV}" ]; then
