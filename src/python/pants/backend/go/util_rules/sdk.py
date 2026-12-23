@@ -15,6 +15,9 @@ from pants.core.util_rules.env_vars import environment_vars_subset
 from pants.core.util_rules.system_binaries import (
     BashBinary,
     BinaryShimsRequest,
+    ChmodBinary,
+    CpBinary,
+    MvBinary,
     create_binary_shims,
 )
 from pants.engine.env_vars import EnvironmentVarsRequest
@@ -38,6 +41,7 @@ class GoSdkProcess:
     output_directories: tuple[str, ...]
     allow_downloads: bool
     replace_sandbox_root_in_args: bool
+    writable_input_files: tuple[str, ...]
 
     def __init__(
         self,
@@ -51,6 +55,7 @@ class GoSdkProcess:
         output_directories: Iterable[str] = (),
         allow_downloads: bool = False,
         replace_sandbox_root_in_args: bool = False,
+        writable_input_files: Iterable[str] = (),
     ) -> None:
         object.__setattr__(self, "command", tuple(command))
         object.__setattr__(self, "description", description)
@@ -69,6 +74,11 @@ class GoSdkProcess:
         object.__setattr__(self, "output_directories", tuple(output_directories))
         object.__setattr__(self, "allow_downloads", allow_downloads)
         object.__setattr__(self, "replace_sandbox_root_in_args", replace_sandbox_root_in_args)
+        # Input files the command modifies in place. Remote execution may
+        # materialize inputs read-only (e.g. hard-linked from a file cache
+        # with mode 0444), so the wrapper script replaces each of these with
+        # a writable copy before invoking the go tool.
+        object.__setattr__(self, "writable_input_files", tuple(writable_input_files))
 
 
 @dataclass(frozen=True)
@@ -78,10 +88,13 @@ class GoSdkRunSetup:
 
     CHDIR_ENV = "__PANTS_CHDIR_TO"
     SANDBOX_ROOT_ENV = "__PANTS_REPLACE_SANDBOX_ROOT"
+    WRITABLE_INPUTS_ENV = "__PANTS_GO_WRITABLE_INPUTS"
 
 
 @rule
-async def go_sdk_invoke_setup(goroot: GoRoot) -> GoSdkRunSetup:
+async def go_sdk_invoke_setup(
+    goroot: GoRoot, cp: CpBinary, mv: MvBinary, chmod: ChmodBinary
+) -> GoSdkRunSetup:
     # Note: The `go` tool requires GOPATH to be an absolute path which can only be resolved
     # from within the execution sandbox. Thus, this code uses a bash script to be able to resolve
     # absolute paths inside the sandbox.
@@ -96,6 +109,14 @@ async def go_sdk_invoke_setup(goroot: GoRoot) -> GoSdkRunSetup:
             /bin/mkdir -p "$GOPATH" "$GOCACHE"
             if [ -n "${GoSdkRunSetup.CHDIR_ENV}" ]; then
               cd "${GoSdkRunSetup.CHDIR_ENV}"
+            fi
+            if [ -n "${GoSdkRunSetup.WRITABLE_INPUTS_ENV}" ]; then
+              printf '%s\n' "${GoSdkRunSetup.WRITABLE_INPUTS_ENV}" | while IFS= read -r f; do
+                tmp="${{f}}.__pants_writable__"
+                "{cp.path}" "$f" "$tmp" || exit 1
+                "{mv.path}" "$tmp" "$f" || exit 1
+                "{chmod.path}" u+w "$f" || exit 1
+              done || exit 1
             fi
             if [ -n "${GoSdkRunSetup.SANDBOX_ROOT_ENV}" ]; then
               export __PANTS_SANDBOX_ROOT__="$sandbox_root"
@@ -135,6 +156,7 @@ async def setup_go_sdk_process(
         **env_vars,
         **request.env,
         GoSdkRunSetup.CHDIR_ENV: request.working_dir or "",
+        GoSdkRunSetup.WRITABLE_INPUTS_ENV: "\n".join(request.writable_input_files),
         "__PANTS_GO_SDK_CACHE_KEY": f"{goroot.full_version}/{goroot.goos}/{goroot.goarch}",
         # Pin toolchain selection so a go.mod/go.work `go` or `toolchain` directive that demands
         # a newer version fails fast with a clear message instead of silently downloading an
@@ -224,3 +246,4 @@ async def compute_go_tool_id(request: GoSdkToolIDRequest) -> GoSdkToolIDResult:
 
 def rules():
     return (*collect_rules(), *goroot.rules())
+

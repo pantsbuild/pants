@@ -417,6 +417,10 @@ async def _add_objects_to_archive(
                 },
                 description="Link objects to Go package archive",
                 output_files=(pkg_archive_path,),
+                # `go tool pack r` modifies the archive in place, but the
+                # archive is an input and may be materialized read-only
+                # under remote execution.
+                writable_input_files=(pkg_archive_path,),
             )
         ),
     )
@@ -1140,3 +1144,4 @@ def rules():
         *import_analysis.rules(),
         *stdlib_archives.rules(),
     )
+

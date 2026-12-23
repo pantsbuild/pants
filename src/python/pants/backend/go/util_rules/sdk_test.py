@@ -118,3 +118,29 @@ def test_modcacherw_appends_to_subsystem_goflags() -> None:
     goflags = process.env.get("GOFLAGS", "").split()
     assert "-mod=readonly" in goflags
     assert "-modcacherw" in goflags
+
+
+
+def test_writable_input_files_passed_to_wrapper(rule_runner: RuleRunner) -> None:
+    """Files the command modifies in place are listed for the wrapper script, which
+    replaces each with a writable copy (remote execution may materialize inputs
+    read-only)."""
+    process = rule_runner.request(
+        Process,
+        [
+            GoSdkProcess(
+                ["tool", "pack", "r", "__pkg__.a", "obj.o"],
+                description="test: pack",
+                writable_input_files=("__pkg__.a",),
+            )
+        ],
+    )
+    assert process.env.get("__PANTS_GO_WRITABLE_INPUTS") == "__pkg__.a"
+
+
+def test_writable_input_files_empty_by_default(rule_runner: RuleRunner) -> None:
+    process = rule_runner.request(
+        Process,
+        [GoSdkProcess(["version"], description="test: go version")],
+    )
+    assert process.env.get("__PANTS_GO_WRITABLE_INPUTS") == ""
