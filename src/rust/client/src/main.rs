@@ -4,6 +4,7 @@
 use std::convert::{AsRef, Infallible};
 use std::env;
 use std::ffi::{CString, OsString};
+use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -29,6 +30,10 @@ enum PythonLogLevel {
 
 async fn execute(start: SystemTime) -> Result<i32, String> {
     let build_root = BuildRoot::find()?;
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if let Some(roots) = client::list_roots(&build_root, &args).await {
+        return Ok(print_lines(&roots));
+    }
     let (env, dropped) = Env::capture_lossy();
     let env_items = (&env).into();
     let argv = env::args().collect::<Vec<_>>();
@@ -77,6 +82,23 @@ async fn execute(start: SystemTime) -> Result<i32, String> {
     }
     let pantsd_settings = find_pantsd(&build_root, &options_parser)?;
     client::execute_command(start, pantsd_settings, env_items, argv).await
+}
+
+fn print_lines(lines: &[String]) -> i32 {
+    let mut stdout = std::io::stdout().lock();
+    let written = lines
+        .iter()
+        .try_for_each(|line| writeln!(stdout, "{line}"))
+        .and_then(|()| stdout.flush());
+    match written {
+        Ok(()) => 0,
+        // A closed pipe, as from `pants roots | head`, is the reader's choice, not a failure.
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(err) => {
+            eprintln!("Failed to write source roots: {err}");
+            1
+        }
+    }
 }
 
 fn try_execv_fallback_client(pants_server: OsString) -> Result<Infallible, i32> {
