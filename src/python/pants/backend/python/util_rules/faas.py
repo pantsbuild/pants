@@ -94,9 +94,39 @@ class PythonFaaSLayoutField(StringField):
         """
         Control the layout of the final artifact: `flat` creates a directory with the
         source and requirements at the top level, as recommended by cloud vendors,
-        while `flat-zipped` (the default) wraps this up into a single zip file.
+        while `flat-zipped` (the default) wraps this up into a single zip file. `venv`
+        creates a full virtual environment; see `link_python` for building one for a
+        cloud vendor's runtime.
         """
     )
+
+
+class PythonFaaSLinkPythonField(StringField):
+    alias = "link_python"
+    help = help_text(
+        """
+        The absolute path the `venv` layout's Python should link to, instead of the interpreter
+        that laid the venv out. The interpreter only has to exist by the time the artifact runs,
+        which is what allows building a `venv` layout artifact for a cloud vendor's runtime: for
+        example, `link_python="/var/lang/bin/python3.13"` for AWS Lambda.
+
+        Pex still lays the venv out with a local interpreter, so one with the same implementation,
+        version, ABI and operating system as the runtime must be available; only the machine
+        architecture may differ.
+
+        Only valid with `layout="venv"`.
+        """
+    )
+
+    @classmethod
+    def compute_value(cls, raw_value: str | None, address: Address) -> str | None:
+        value = super().compute_value(raw_value, address)
+        if value is not None and not os.path.isabs(value):
+            raise InvalidFieldException(
+                f"The `{cls.alias}` field in target at {address} must be an absolute path, but "
+                f"was {value!r}."
+            )
+        return value
 
 
 class PythonFaaSPex3VenvCreateExtraArgsField(StringSequenceField):
@@ -558,6 +588,7 @@ class BuildPythonFaaSRequest:
     pex3_venv_create_extra_args: PythonFaaSPex3VenvCreateExtraArgsField
     pex_build_extra_args: PythonFaaSPexBuildExtraArgs
     layout: PythonFaaSLayoutField
+    link_python: PythonFaaSLinkPythonField
 
     include_requirements: bool
     include_sources: bool
@@ -573,6 +604,14 @@ async def build_python_faas(
     request: BuildPythonFaaSRequest,
     python_setup: PythonSetup,
 ) -> BuiltPackage:
+    layout = PexVenvLayout(request.layout.value)
+    if request.link_python.value is not None and layout is not PexVenvLayout.VENV:
+        raise InvalidFieldException(
+            f"The `{request.link_python.alias}` field in target at {request.address} is only "
+            f'valid with `{request.layout.alias}="{PexVenvLayout.VENV.value}"`, but the layout '
+            f"was `{layout.value}`."
+        )
+
     additional_pex_args = (
         # Ensure we can resolve manylinux wheels in addition to any AMI-specific wheels.
         "--manylinux=manylinux2014",
@@ -654,8 +693,6 @@ async def build_python_faas(
 
     pex_result = await create_pex(**implicitly({pex_request: PexFromTargetsRequest}))
 
-    layout = PexVenvLayout(request.layout.value)
-
     output_filename = request.output_path.value_or_default(
         file_ending="zip" if layout is PexVenvLayout.FLAT_ZIPPED else None
     )
@@ -668,6 +705,7 @@ async def build_python_faas(
             complete_platforms=platforms.complete_platforms,
             extra_args=request.pex3_venv_create_extra_args.value or (),
             prefix=request.prefix_in_artifact,
+            link_python=request.link_python.value,
             output_path=Path(output_filename),
             description=f"Build {request.target_name} artifact for {request.address}",
         ),
