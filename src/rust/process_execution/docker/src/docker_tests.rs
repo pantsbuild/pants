@@ -22,7 +22,8 @@ use workunit_store::{RunningWorkunit, WorkunitStore};
 
 use crate::docker::{
     ContainerCache, DockerOnceCell, ImagePullCache, PANTS_CONTAINER_BUILDROOT_LABEL_KEY,
-    PANTS_CONTAINER_ENVIRONMENT_LABEL_KEY, SANDBOX_BASE_PATH_IN_CONTAINER, remove_old_images,
+    PANTS_CONTAINER_ENVIRONMENT_LABEL_KEY, SANDBOX_BASE_PATH_IN_CONTAINER, credentials_for_image,
+    remove_old_images, resolve_credentials_from_env,
 };
 use process_execution::local::KeepSandboxes;
 use process_execution::{
@@ -1302,4 +1303,327 @@ async fn test_prune_container_no_delete() {
 
     let runner = ExistingContainerTestRunner::new(IMAGE);
     assert!(run_prune_container_test(&runner).await);
+}
+
+fn write_executable_script(path: &Path, content: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, content).unwrap();
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+#[test]
+fn test_resolve_credentials_from_env_cred_helper() {
+    let tmp = TempDir::new().unwrap();
+    let docker_cfg = tmp.path().join("docker_cfg");
+    let gcloud_cfg = tmp.path().join("gcloud_cfg");
+    let helper_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&docker_cfg).unwrap();
+    std::fs::create_dir_all(&gcloud_cfg).unwrap();
+    std::fs::create_dir_all(&helper_bin).unwrap();
+
+    // Helper script only succeeds when CLOUDSDK_CONFIG is passed via the explicit env map.
+    write_executable_script(
+        &helper_bin.join("docker-credential-fakegcloud"),
+        &format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             if [ \"${{CLOUDSDK_CONFIG:-}}\" != \"{}\" ]; then\n\
+               echo \"missing CLOUDSDK_CONFIG\" >&2\n\
+               exit 1\n\
+             fi\n\
+             server=\"$(cat)\"\n\
+             if [ \"$server\" != \"us-docker.pkg.dev\" ]; then\n\
+               echo \"unexpected server: $server\" >&2\n\
+               exit 1\n\
+             fi\n\
+             printf '{{\"Username\":\"_json_key\",\"Secret\":\"secret-gar-token\"}}\\n'\n",
+            gcloud_cfg.display()
+        ),
+    );
+    std::fs::write(
+        docker_cfg.join("config.json"),
+        r#"{"credHelpers": {"us-docker.pkg.dev": "fakegcloud"}}"#,
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([
+        (
+            "DOCKER_CONFIG".to_string(),
+            docker_cfg.to_string_lossy().into_owned(),
+        ),
+        (
+            "CLOUDSDK_CONFIG".to_string(),
+            gcloud_cfg.to_string_lossy().into_owned(),
+        ),
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", helper_bin.display()),
+        ),
+    ]);
+
+    let creds = resolve_credentials_from_env("us-docker.pkg.dev", &env)
+        .unwrap()
+        .expect("expected credentials from helper");
+    assert_eq!(creds.username.as_deref(), Some("_json_key"));
+    assert_eq!(creds.password.as_deref(), Some("secret-gar-token"));
+    assert_eq!(creds.identitytoken, None);
+
+    // Without CLOUDSDK_CONFIG, the helper fails with a descriptive error.
+    let mut env_missing_gcloud = env.clone();
+    env_missing_gcloud.remove("CLOUDSDK_CONFIG");
+    let err = resolve_credentials_from_env("us-docker.pkg.dev", &env_missing_gcloud).unwrap_err();
+    assert!(
+        err.contains("missing CLOUDSDK_CONFIG"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn test_resolve_credentials_from_env_identity_token_and_creds_store() {
+    let tmp = TempDir::new().unwrap();
+    let docker_cfg = tmp.path().join("docker_cfg");
+    let helper_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&docker_cfg).unwrap();
+    std::fs::create_dir_all(&helper_bin).unwrap();
+
+    write_executable_script(
+        &helper_bin.join("docker-credential-fakestore"),
+        "#!/bin/sh\nprintf '{\"Username\":\"<token>\",\"Secret\":\"my-id-token\"}\\n'\n",
+    );
+    std::fs::write(
+        docker_cfg.join("config.json"),
+        r#"{
+            "credsStore": "fakestore",
+            "credHelpers": {"disabled.example.com": ""}
+        }"#,
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([
+        (
+            "DOCKER_CONFIG".to_string(),
+            docker_cfg.to_string_lossy().into_owned(),
+        ),
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", helper_bin.display()),
+        ),
+    ]);
+
+    let creds = resolve_credentials_from_env("registry.example.com", &env)
+        .unwrap()
+        .expect("expected credsStore token");
+    assert_eq!(creds.identitytoken.as_deref(), Some("my-id-token"));
+    assert_eq!(creds.username, None);
+
+    // Empty-string credHelper explicitly disables credsStore fallback.
+    let disabled = resolve_credentials_from_env("disabled.example.com", &env).unwrap();
+    assert_eq!(disabled, None);
+}
+
+#[test]
+fn test_resolve_credentials_from_env_inline_auths() {
+    let tmp = TempDir::new().unwrap();
+    let docker_cfg = tmp.path().join(".docker");
+    std::fs::create_dir_all(&docker_cfg).unwrap();
+    // "user:pass" in base64 is "dXNlcjpwYXNz".
+    std::fs::write(
+        docker_cfg.join("config.json"),
+        r#"{
+            "auths": {
+                "https://index.docker.io/v1/": {"auth": "dXNlcjpwYXNz"},
+                "token.example.com": {"identitytoken": "inline-tok"}
+            }
+        }"#,
+    )
+    .unwrap();
+
+    // Fall back to HOME/.docker when DOCKER_CONFIG is unset.
+    let env = BTreeMap::from([(
+        "HOME".to_string(),
+        tmp.path().to_string_lossy().into_owned(),
+    )]);
+
+    let docker_hub = resolve_credentials_from_env("docker.io", &env)
+        .unwrap()
+        .expect("expected docker.io auth");
+    assert_eq!(docker_hub.username.as_deref(), Some("user"));
+    assert_eq!(docker_hub.password.as_deref(), Some("pass"));
+
+    let token_creds = resolve_credentials_from_env("token.example.com", &env)
+        .unwrap()
+        .expect("expected inline identity token");
+    assert_eq!(token_creds.identitytoken.as_deref(), Some("inline-tok"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn test_credentials_for_image_uses_explicit_env() {
+    let tmp = TempDir::new().unwrap();
+    let docker_cfg = tmp.path().join("docker_cfg");
+    let helper_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&docker_cfg).unwrap();
+    std::fs::create_dir_all(&helper_bin).unwrap();
+
+    write_executable_script(
+        &helper_bin.join("docker-credential-localtest"),
+        "#!/bin/sh\nprintf '{\"Username\":\"u\",\"Secret\":\"p\"}\\n'\n",
+    );
+    std::fs::write(
+        docker_cfg.join("config.json"),
+        r#"{"credHelpers": {"localhost:5000": "localtest"}}"#,
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([
+        (
+            "DOCKER_CONFIG".to_string(),
+            docker_cfg.to_string_lossy().into_owned(),
+        ),
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", helper_bin.display()),
+        ),
+    ]);
+
+    let executor = task_executor::Executor::new();
+    let creds = credentials_for_image(&executor, "localhost:5000/org/img:latest", Some(&env))
+        .await
+        .unwrap()
+        .expect("expected credentials for localhost:5000");
+    assert_eq!(creds.username.as_deref(), Some("u"));
+    assert_eq!(creds.password.as_deref(), Some("p"));
+}
+
+#[test]
+fn test_resolve_credentials_skips_unexecutable_candidate_and_omits_stdout_on_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let docker_cfg = tmp.path().join("docker_cfg");
+    let bad_bin = tmp.path().join("bad_bin");
+    let good_bin = tmp.path().join("good_bin");
+    let fail_bin = tmp.path().join("fail_bin");
+    for d in [&docker_cfg, &bad_bin, &good_bin, &fail_bin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    // First candidate has an execute bit set for "other" only (0001), so the owner cannot execute it.
+    let inaccessible = bad_bin.join("docker-credential-pathtest");
+    std::fs::write(&inaccessible, "#!/bin/sh\necho unreachable\n").unwrap();
+    std::fs::set_permissions(&inaccessible, std::fs::Permissions::from_mode(0o001)).unwrap();
+
+    write_executable_script(
+        &good_bin.join("docker-credential-pathtest"),
+        "#!/bin/sh\nprintf '{\"Username\":\"ok-user\",\"Secret\":\"ok-secret\"}\\n'\n",
+    );
+    write_executable_script(
+        &fail_bin.join("docker-credential-failtest"),
+        "#!/bin/sh\nprintf '{\"Secret\":\"do-not-leak\"}'\necho 'helper auth failed' >&2\nexit 1\n",
+    );
+    std::fs::write(
+        docker_cfg.join("config.json"),
+        r#"{
+            "credHelpers": {
+                "ok.example.com": "pathtest",
+                "fail.example.com": "failtest"
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([
+        (
+            "DOCKER_CONFIG".to_string(),
+            docker_cfg.to_string_lossy().into_owned(),
+        ),
+        (
+            "PATH".to_string(),
+            format!(
+                "{}:{}:{}:/usr/bin:/bin",
+                bad_bin.display(),
+                good_bin.display(),
+                fail_bin.display()
+            ),
+        ),
+    ]);
+
+    let creds = resolve_credentials_from_env("ok.example.com", &env)
+        .unwrap()
+        .expect("expected fallback to second PATH candidate");
+    assert_eq!(creds.username.as_deref(), Some("ok-user"));
+    assert_eq!(creds.password.as_deref(), Some("ok-secret"));
+
+    let err = resolve_credentials_from_env("fail.example.com", &env).unwrap_err();
+    assert!(
+        err.contains("helper auth failed"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !err.contains("do-not-leak"),
+        "helper stdout leaked into error: {err}"
+    );
+}
+
+#[test]
+fn test_resolve_credentials_sanitizes_serde_parse_errors() {
+    let tmp = TempDir::new().unwrap();
+    let docker_cfg = tmp.path().join("docker_cfg");
+    let bad_cfg = tmp.path().join("bad_cfg");
+    let helper_bin = tmp.path().join("bin");
+    for d in [&docker_cfg, &bad_cfg, &helper_bin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    // Helper exits 0 with a JSON string containing a secret (triggers Serde invalid-type error).
+    write_executable_script(
+        &helper_bin.join("docker-credential-malformed"),
+        "#!/bin/sh\nprintf '\"do-not-leak-helper-token\"\\n'\n",
+    );
+    std::fs::write(
+        docker_cfg.join("config.json"),
+        r#"{"credHelpers": {"bad.example.com": "malformed"}}"#,
+    )
+    .unwrap();
+
+    let env = BTreeMap::from([
+        (
+            "DOCKER_CONFIG".to_string(),
+            docker_cfg.to_string_lossy().into_owned(),
+        ),
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", helper_bin.display()),
+        ),
+    ]);
+    let helper_err = resolve_credentials_from_env("bad.example.com", &env).unwrap_err();
+    assert!(
+        helper_err.contains("line 1, column"),
+        "unexpected error: {helper_err}"
+    );
+    assert!(
+        !helper_err.contains("do-not-leak-helper-token"),
+        "helper token leaked into Serde error: {helper_err}"
+    );
+
+    // Malformed `auths` entry in config.json must not echo its secret string value.
+    std::fs::write(
+        bad_cfg.join("config.json"),
+        r#"{"auths": {"bad.example.com": "do-not-leak-config-token"}}"#,
+    )
+    .unwrap();
+    let bad_cfg_env = BTreeMap::from([(
+        "DOCKER_CONFIG".to_string(),
+        bad_cfg.to_string_lossy().into_owned(),
+    )]);
+    let cfg_err = resolve_credentials_from_env("bad.example.com", &bad_cfg_env).unwrap_err();
+    assert!(
+        cfg_err.contains("line 1, column"),
+        "unexpected error: {cfg_err}"
+    );
+    assert!(
+        !cfg_err.contains("do-not-leak-config-token"),
+        "config token leaked into Serde error: {cfg_err}"
+    );
 }

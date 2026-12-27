@@ -3,10 +3,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
-use std::io::Write;
+use std::fs::File;
+use std::io::{BufReader, Write};
 use std::net::ToSocketAddrs;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
 use std::str;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +39,7 @@ use maplit::hashmap;
 use nails::execution::ExitCode;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
+use serde::Deserialize;
 use shell_quote::Bash;
 use store::{ImmutableInputs, Store};
 use task_executor::Executor;
@@ -232,6 +235,7 @@ impl ImagePullCache {
         platform: &Platform,
         image_pull_scope: ImagePullScope,
         image_pull_policy: ImagePullPolicy,
+        env: Option<&BTreeMap<String, String>>,
     ) -> Result<(), String> {
         let image_cell = {
             let mut inner = self.inner.lock();
@@ -252,6 +256,7 @@ impl ImagePullCache {
                 image,
                 platform,
                 image_pull_policy,
+                env,
             ))
             .await?;
 
@@ -267,9 +272,288 @@ pub enum ImagePullPolicy {
     OnlyIfLatestOrMissing,
 }
 
-async fn credentials_for_image(
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DockerConfigFile {
+    auths: Option<HashMap<String, DockerConfigAuth>>,
+    creds_store: Option<String>,
+    cred_helpers: Option<HashMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+struct DockerConfigAuth {
+    auth: Option<String>,
+    identitytoken: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct CredentialHelperResponse {
+    username: String,
+    secret: String,
+}
+
+fn normalize_registry(registry: &str) -> &str {
+    match registry {
+        "registry-1.docker.io" | "docker.io" => "index.docker.io",
+        _ => registry,
+    }
+}
+
+fn normalize_config_key(key: &str) -> &str {
+    let stripped = key
+        .strip_prefix("https://")
+        .or_else(|| key.strip_prefix("http://"));
+    let host = match stripped {
+        Some(rest) => rest.split_once('/').map_or(rest, |(h, _)| h),
+        None => key,
+    };
+    normalize_registry(host)
+}
+
+fn docker_config_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    env.get("DOCKER_CONFIG")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env.get("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|home| PathBuf::from(home).join(".docker"))
+        })
+        .map(|dir| dir.join("config.json"))
+}
+
+fn candidate_executables_in_env_path(
+    binary_name: &str,
+    env: &BTreeMap<String, String>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path_var) = env.get("PATH") {
+        for dir in std::env::split_paths(path_var) {
+            let candidate = dir.join(binary_name);
+            if let Ok(metadata) = std::fs::metadata(&candidate)
+                && metadata.is_file()
+                && (metadata.permissions().mode() & 0o111 != 0)
+            {
+                candidates.push(candidate);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        candidates.push(PathBuf::from(binary_name));
+    }
+    candidates
+}
+
+fn spawn_credential_helper(
+    helper_name: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<std::process::Child, String> {
+    let mut last_err = None;
+    for candidate in candidate_executables_in_env_path(helper_name, env) {
+        match ProcessCommand::new(&candidate)
+            .arg("get")
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => return Ok(child),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                last_err = Some(e);
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Failed to spawn credential helper `{helper_name}`: {e}"
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "Failed to spawn credential helper `{helper_name}`: {}",
+        last_err.map_or_else(|| "not found".to_string(), |e| e.to_string())
+    ))
+}
+
+fn credential_from_helper_with_env(
+    server: &str,
+    helper: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<DockerCredentials, String> {
+    let helper_name = format!("docker-credential-{helper}");
+    let mut child = spawn_credential_helper(&helper_name, env)?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        match stdin.write_all(server.as_bytes()) {
+            Ok(()) => {}
+            // If the helper exits before reading stdin, proceed to `wait_with_output()` so we
+            // either parse its stdout or report its real exit status and stderr.
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(e) => {
+                drop(stdin);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed writing to `{helper_name}` stdin: {e}"));
+            }
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for `{helper_name}`: {e}"))?;
+
+    if !output.status.success() {
+        // Deliberately omit stdout from the error message because stdout is the credential
+        // channel in the Docker credential helper protocol.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "Credential helper `{helper_name}` exited with {}: stderr=`{stderr}`",
+            output.status
+        ));
+    }
+
+    // Omit Serde's Display message since it can echo offending JSON string values (e.g. tokens).
+    let parsed: CredentialHelperResponse = serde_json::from_slice(&output.stdout).map_err(|e| {
+        format!(
+            "Malformed JSON response from `{helper_name}` at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })?;
+
+    if parsed.username == "<token>" {
+        Ok(DockerCredentials {
+            identitytoken: Some(parsed.secret),
+            ..DockerCredentials::default()
+        })
+    } else {
+        Ok(DockerCredentials {
+            username: Some(parsed.username),
+            password: Some(parsed.secret),
+            ..DockerCredentials::default()
+        })
+    }
+}
+
+fn decode_basic_auth(server: &str, encoded_auth: &str) -> Result<DockerCredentials, String> {
+    // Delegate base64 auth decoding to `docker_credential` using a synthetic auths-only config
+    // (no credHelpers/credsStore, so no subprocess is spawned).
+    let synthetic = serde_json::json!({
+        "auths": {
+            server: {
+                "auth": encoded_auth,
+            }
+        }
+    });
+    let bytes = serde_json::to_vec(&synthetic)
+        .map_err(|e| format!("Failed to serialize synthetic Docker auth config: {e}"))?;
+    let credential = docker_credential::get_credential_from_reader(bytes.as_slice(), server)
+        .map_err(|e| format!("Failed to decode Docker auth entry: {e}"))?;
+    Ok(match credential {
+        docker_credential::DockerCredential::IdentityToken(token) => DockerCredentials {
+            identitytoken: Some(token),
+            ..DockerCredentials::default()
+        },
+        docker_credential::DockerCredential::UsernamePassword(username, password) => {
+            DockerCredentials {
+                username: Some(username),
+                password: Some(password),
+                ..DockerCredentials::default()
+            }
+        }
+    })
+}
+
+pub(crate) fn resolve_credentials_from_env(
+    server: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<Option<DockerCredentials>, String> {
+    let Some(config_path) = docker_config_path(env) else {
+        return Ok(None);
+    };
+    let file = match File::open(&config_path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "Failed to open Docker config at `{}`: {e}",
+                config_path.display()
+            ));
+        }
+    };
+
+    // Omit Serde's Display message since an invalid `auths` entry could echo secret values.
+    let config: DockerConfigFile = serde_json::from_reader(BufReader::new(file)).map_err(|e| {
+        format!(
+            "Failed to parse Docker config at `{}` at line {}, column {}",
+            config_path.display(),
+            e.line(),
+            e.column()
+        )
+    })?;
+
+    let normalized_server = normalize_registry(server);
+
+    // 1. Check registry-specific `credHelpers`. An explicit empty string disables helpers for
+    //    this server (preventing fallback to `credsStore`).
+    let mut helper_disabled_for_server = false;
+    if let Some(helpers) = &config.cred_helpers {
+        let matched = helpers.get_key_value(server).or_else(|| {
+            helpers
+                .iter()
+                .find(|(k, _)| normalize_config_key(k) == normalized_server)
+        });
+        if let Some((matched_key, helper)) = matched {
+            if helper.is_empty() {
+                helper_disabled_for_server = true;
+            } else {
+                return credential_from_helper_with_env(matched_key, helper, env).map(Some);
+            }
+        }
+    }
+
+    // 2. Check inline `auths`.
+    if let Some(auths) = &config.auths {
+        let matched = auths.get(server).or_else(|| {
+            auths
+                .iter()
+                .find(|(k, _)| normalize_config_key(k) == normalized_server)
+                .map(|(_, v)| v)
+        });
+        if let Some(auth_cfg) = matched {
+            if let Some(token) = auth_cfg.identitytoken.as_ref().filter(|t| !t.is_empty()) {
+                return Ok(Some(DockerCredentials {
+                    identitytoken: Some(token.clone()),
+                    ..DockerCredentials::default()
+                }));
+            }
+            if let Some(encoded_auth) = auth_cfg.auth.as_ref().filter(|a| !a.is_empty()) {
+                return decode_basic_auth(server, encoded_auth).map(Some);
+            }
+        }
+    }
+
+    // 3. Fall back to global `credsStore` unless disabled via `credHelpers`.
+    if !helper_disabled_for_server
+        && let Some(store) = config.creds_store.as_ref().filter(|s| !s.is_empty())
+    {
+        return credential_from_helper_with_env(server, store, env).map(Some);
+    }
+
+    Ok(None)
+}
+
+pub(crate) async fn credentials_for_image(
     executor: &Executor,
     image: &str,
+    env: Option<&BTreeMap<String, String>>,
 ) -> Result<Option<DockerCredentials>, String> {
     // An image name has an optional domain component before the first `/`. While the grammar (linked
     // below) seems to imply that the domain can be statically differentiated from the path, it's not
@@ -280,6 +564,7 @@ async fn credentials_for_image(
         return Ok(None);
     };
     let server = server.to_owned();
+    let owned_env = env.cloned();
 
     executor
         .spawn_blocking(move || {
@@ -291,32 +576,18 @@ async fn credentials_for_image(
                 return Ok(None);
             };
 
-            // TODO: https://github.com/keirlawson/docker_credential/issues/7 means that this will only
-            // work for credential helpers and credentials encoded directly in the docker config,
-            // rather than for general credStore implementations.
-            let credential = match docker_credential::get_credential(&server) {
-                Ok(credential) => credential,
+            let effective_env = owned_env.unwrap_or_else(|| {
+                std::env::vars_os()
+                    .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                    .collect()
+            });
+            match resolve_credentials_from_env(&server, &effective_env) {
+                Ok(credentials) => Ok(credentials),
                 Err(e) => {
                     log::warn!("Failed to retrieve Docker credentials for server `{server}`: {e}");
-                    return Ok(None);
+                    Ok(None)
                 }
-            };
-
-            let bollard_credentials = match credential {
-                docker_credential::DockerCredential::IdentityToken(token) => DockerCredentials {
-                    identitytoken: Some(token),
-                    ..DockerCredentials::default()
-                },
-                docker_credential::DockerCredential::UsernamePassword(username, password) => {
-                    DockerCredentials {
-                        username: Some(username),
-                        password: Some(password),
-                        ..DockerCredentials::default()
-                    }
-                }
-            };
-
-            Ok(Some(bollard_credentials))
+            }
         })
         .await
         .map_err(|e| format!("Credentials task failed: {e}"))
@@ -331,6 +602,7 @@ async fn pull_image(
     image: &str,
     platform: &Platform,
     policy: ImagePullPolicy,
+    env: Option<&BTreeMap<String, String>>,
 ) -> Result<(), String> {
     let has_latest_tag = {
         if let Some((_, suffix)) = image.rsplit_once(':') {
@@ -374,7 +646,7 @@ async fn pull_image(
                 "Pulling Docker image `{image}` because {pull_reason}."
             )),
             |_workunit| async move {
-                let credentials = credentials_for_image(executor, image)
+                let credentials = credentials_for_image(executor, image, env)
                     .await
                     .map_err(|e| format!("Failed to pull Docker image `{image}`: {e}"))?;
 
@@ -934,6 +1206,7 @@ impl<'a> ContainerCache<'a> {
                 &platform,
                 image_pull_scope,
                 ImagePullPolicy::OnlyIfLatestOrMissing,
+                None,
             )
             .await?;
 

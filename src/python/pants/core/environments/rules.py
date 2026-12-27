@@ -593,7 +593,8 @@ async def _maybe_add_docker_image_id(image_name: str, platform: Platform, addres
     if image_name.startswith("sha256:"):
         return image_name
 
-    # If the image name contains an appended image ID, then use it.
+    # If the image name contains an appended image ID, validate it and ensure the image is pulled
+    # locally with the client session's credentials before returning.
     if "@" in image_name:
         image_name_part, _, maybe_image_id = image_name.rpartition("@")
         if not maybe_image_id.startswith("sha256:"):
@@ -602,6 +603,12 @@ async def _maybe_add_docker_image_id(image_name: str, platform: Platform, addres
                 f"for the target {address} contains what appears to be an image ID component, "
                 "but does not appear to be the expected SHA-256 hash for an image."
             )
+        await docker_resolve_image(
+            DockerResolveImageRequest(
+                image_name=image_name,
+                platform=platform.name,
+            )
+        )
         return image_name
 
     # Otherwise, resolve the image name to an image ID and append the applicable component to the image name.
