@@ -71,6 +71,7 @@ from pants.engine.fs import (
     FileContent,
 )
 from pants.engine.internals.native_engine import Address
+from pants.engine.internals.scheduler import ExecutionError
 from pants.engine.process import Process, ProcessCacheScope, ProcessResult
 from pants.option.global_options import GlobalOptions
 from pants.testutil.option_util import create_subsystem
@@ -584,6 +585,48 @@ def test_build_pex_from_uv_lockfile_with_uv_platforms(rule_runner: RuleRunner) -
     assert any("cp312-cp312-macosx" in f for f in speedup_files), (
         f"Expected macosx markupsafe native extension; got: {speedup_files}"
     )
+
+
+@pytest.mark.parametrize("uv_platforms", [(), ("x86_64-manylinux_2_28",)])
+def test_build_pex_from_uv_lockfile_with_complete_platforms(
+    rule_runner: RuleRunner, uv_platforms: tuple[str, ...]
+) -> None:
+    # The uv build path does not pass complete platforms to pex, so a PEX built from them alone
+    # would silently target the host platform. Expect an error that points at uv platforms
+    # instead, unless uv platforms are also given (as FaaS targets always do).
+    ic = InterpreterConstraints(["CPython==3.14.*"])
+    pants_args = ("--python-resolves={'test': 'test.lock'}",)
+    rule_runner.set_options(pants_args, env_inherit=PYTHON_BOOTSTRAP_ENV)
+    gen_result = rule_runner.request(
+        GenerateLockfileResult,
+        [
+            GenerateUvLockfile(
+                requirements=FrozenOrderedSet(["ansicolors==1.1.8"]),
+                find_links=FrozenOrderedSet([]),
+                interpreter_constraints=ic,
+                resolve_name="test",
+                lockfile_dest="test.lock",
+                diff=False,
+            )
+        ],
+    )
+    digest_contents = rule_runner.request(DigestContents, [gen_result.digest])
+    rule_runner.write_files({fc.path: fc.content for fc in digest_contents})
+
+    lock = Lockfile("test.lock", url_description_of_origin="test uv lockfile", resolve_name="test")
+    request = PexRequest(
+        output_filename="test.pex",
+        internal_only=False,
+        requirements=EntireLockfile(lock),
+        interpreter_constraints=ic,
+        complete_platforms=CompletePlatforms(["plat"]),
+        uv_platforms=uv_platforms,
+    )
+    if uv_platforms:
+        rule_runner.request(Pex, [request])
+    else:
+        with pytest.raises(ExecutionError, match="using pex complete platforms"):
+            rule_runner.request(Pex, [request])
 
 
 def test_build_pex_from_uv_lockfile_subset(rule_runner: RuleRunner) -> None:

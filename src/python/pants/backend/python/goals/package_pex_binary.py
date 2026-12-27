@@ -50,6 +50,7 @@ from pants.backend.python.target_types import (
     PexVenvHermeticScripts,
     PexVenvSitePackagesCopies,
     ResolvePexEntryPointRequest,
+    UvPlatformsField,
 )
 from pants.backend.python.target_types_rules import resolve_pex_entry_point
 from pants.backend.python.util_rules.pex import create_pex, digest_complete_platforms
@@ -95,6 +96,7 @@ class PexBinaryFieldSet(PackageFieldSet, RunFieldSet):
     shebang: PexShebangField
     strip_env: PexStripEnvField
     complete_platforms: PexCompletePlatformsField
+    uv_platforms: UvPlatformsField
     compress: PexCompressField
     layout: PexLayoutField
     execution_mode: PexExecutionModeField
@@ -254,6 +256,7 @@ async def package_pex_binary(
         inject_args=field_set.args.value or [],
         inject_env=field_set.env.value or FrozenDict[str, str](),
         complete_platforms=complete_platforms,
+        uv_platforms=field_set.uv_platforms.value or (),
         output_filename=output_filename,
         layout=PexLayout(field_set.layout.value),
         additional_args=field_set.generate_additional_args(pex_binary_defaults),
