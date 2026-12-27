@@ -378,3 +378,27 @@ def test_subset_venv_repository_requires_regenerated_lockfile() -> None:
                 )
             ],
         )
+
+
+def test_generate_pyproject_toml_constraints() -> None:
+    ics = InterpreterConstraints(["CPython==3.14.*"])
+
+    without_constraints = generate_pyproject_toml(RESOLVE_NAME, ics, ["ansicolors"])
+    assert "constraint-dependencies" not in tomllib.loads(without_constraints)["tool"]["uv"]
+
+    constraints = [
+        'zeta==2.0; sys_platform == "linux"',
+        'alpha==1.0; python_version < "3.12"',
+    ]
+    parsed = tomllib.loads(
+        generate_pyproject_toml(
+            RESOLVE_NAME,
+            ics,
+            ["ansicolors"],
+            indexes=["alt=https://pypi.org/simple/"],
+            sources=["alt=ansicolors>=1.0"],
+            constraints=constraints,
+        )
+    )
+    assert parsed["tool"]["uv"]["constraint-dependencies"] == sorted(constraints)
+    assert parsed["tool"]["uv"]["sources"] == {"ansicolors": {"index": "alt"}}

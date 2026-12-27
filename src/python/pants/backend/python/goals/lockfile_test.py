@@ -804,6 +804,53 @@ def test_uv_lockfile_generation_with_target_find_links(rule_runner: PythonRuleRu
     assert packages["pantsbuild-pants"]["version"] == "2.29.0"
 
 
+def test_uv_lockfile_generation_with_constraints(rule_runner: PythonRuleRunner) -> None:
+    rule_runner.write_files(
+        {
+            "constraints.txt": dedent(
+                """\
+                ansicolors==1.1.7 ; sys_platform == 'darwin' or sys_platform == 'linux'
+                ansicolors==1.1.8 ; sys_platform != 'darwin' and sys_platform != 'linux'
+                cowsay==6.0
+                """
+            )
+        }
+    )
+    rule_runner.set_options(
+        [
+            "--python-resolves={'test': 'test.lock'}",
+            "--python-resolves-to-constraints-file={'test': 'constraints.txt'}",
+        ],
+        env_inherit=PYTHON_BOOTSTRAP_ENV,
+    )
+
+    result = rule_runner.request(
+        GenerateLockfileResult,
+        [
+            GenerateUvLockfile(
+                requirements=FrozenOrderedSet(["ansicolors>=1.1.7,<=1.1.8"]),
+                find_links=FrozenOrderedSet([]),
+                interpreter_constraints=InterpreterConstraints(["CPython==3.14.*"]),
+                resolve_name="test",
+                lockfile_dest="test.lock",
+                diff=False,
+            )
+        ],
+    )
+    by_path = {fc.path: fc.content for fc in rule_runner.request(DigestContents, [result.digest])}
+    lock_data = tomllib.loads(by_path["test.lock"].decode())
+    packages = lock_data.get("package", [])
+    assert {pkg["version"] for pkg in packages if pkg["name"] == "ansicolors"} == {"1.1.7", "1.1.8"}
+    assert all(pkg["name"] != "cowsay" for pkg in packages)
+
+    metadata = json.loads(by_path["test.lock.metadata"].decode())
+    assert metadata["requirement_constraints"] == [
+        'ansicolors==1.1.7; sys_platform == "darwin" or sys_platform == "linux"',
+        'ansicolors==1.1.8; sys_platform != "darwin" and sys_platform != "linux"',
+        "cowsay==6.0",
+    ]
+
+
 def test_pex_lockfile_sync(rule_runner: PythonRuleRunner) -> None:
     # Pex's "sync" semantics are slightly different from uv's. Pex will update packages whose
     # requirement strings have changed. So to test the pex case we constrain the initial `cowsay`
