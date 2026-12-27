@@ -85,6 +85,29 @@ def test_parses_extended_tsconfig_with_overrides(rule_runner: RuleRunner) -> Non
     }
 
 
+def test_parses_tsconfig_extending_multiple_configs(rule_runner: RuleRunner) -> None:
+    # TypeScript 5.0+ accepts an array, where later entries take precedence over earlier ones.
+    rule_runner.write_files(
+        {
+            "project/BUILD": "typescript_source()",
+            "project/index.ts": "",
+            "project/tsconfig.base.json": json.dumps(
+                {"compilerOptions": {"baseUrl": "./", "allowJs": True}}
+            ),
+            "project/tsconfig.src.json": json.dumps({"compilerOptions": {"baseUrl": "./src"}}),
+            "project/lib/tsconfig.json": json.dumps(
+                {"extends": ["../tsconfig.base.json", "../tsconfig.src.json"]}
+            ),
+        }
+    )
+    configs = rule_runner.request(AllTSConfigs, [TSConfigsRequest("tsconfig.json")])
+    assert set(configs) == {
+        TSConfig("project/tsconfig.base.json", base_url="./", allow_js=True),
+        TSConfig("project/tsconfig.src.json", base_url="./src"),
+        TSConfig("project/lib/tsconfig.json", base_url="./src", allow_js=True),
+    }
+
+
 def test_parses_tsconfig_non_json_standard() -> None:
     # standard JSON
     content = """

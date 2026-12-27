@@ -132,11 +132,15 @@ def _clean_tsconfig_contents(content: str) -> str:
     return cleaned_content
 
 
-def _parse_config_from_content(content: FileContent) -> tuple[TSConfig, str | None]:
+def _parse_config_from_content(content: FileContent) -> tuple[TSConfig, tuple[str, ...]]:
     cleaned_tsconfig_contents = _clean_tsconfig_contents(content.content.decode("utf-8"))
     parsed_ts_config_json = FrozenDict.deep_freeze(json.loads(cleaned_tsconfig_contents))
 
     compiler_options = parsed_ts_config_json.get("compilerOptions", FrozenDict())
+    # `extends` is a single path or, since TypeScript 5.0, a list of paths.
+    extends = parsed_ts_config_json.get("extends") or ()
+    if isinstance(extends, str):
+        extends = (extends,)
     return TSConfig(
         content.path,
         module_resolution=compiler_options.get("moduleResolution"),
@@ -145,7 +149,7 @@ def _parse_config_from_content(content: FileContent) -> tuple[TSConfig, str | No
         out_dir=compiler_options.get("outDir"),
         allow_js=compiler_options.get("allowJs"),
         check_js=compiler_options.get("checkJs"),
-    ), parsed_ts_config_json.get("extends")
+    ), extends
 
 
 @rule
@@ -154,27 +158,30 @@ async def parse_extended_ts_config(request: ParseTSConfigRequest) -> TSConfig:
     if not extends:
         return ts_config
 
-    parent_content = _get_parent_config_content(ts_config.path, extends, request.others)
-    if parent_content:
+    # Later entries take precedence over earlier ones, so apply them last to first.
+    for extends_path in reversed(extends):
+        parent_content = _get_parent_config_content(ts_config.path, extends_path, request.others)
+        if not parent_content:
+            continue
         extended_parent = await parse_extended_ts_config(
             ParseTSConfigRequest(parent_content, request.others)
         )
-    else:
-        extended_parent = None
-
-    if not extended_parent:
-        return ts_config
-    return TSConfig(
-        ts_config.path,
-        module_resolution=ts_config.module_resolution or extended_parent.module_resolution,
-        paths=ts_config.paths or extended_parent.paths,
-        base_url=ts_config.base_url or extended_parent.base_url,
-        # Do NOT inherit outDir - paths in extended configs are resolved relative to where they're defined,
-        # not where they're used, making inherited outDir values incorrect for child projects
-        out_dir=ts_config.out_dir,
-        allow_js=ts_config.allow_js if ts_config.allow_js is not None else extended_parent.allow_js,
-        check_js=ts_config.check_js if ts_config.check_js is not None else extended_parent.check_js,
-    )
+        ts_config = TSConfig(
+            ts_config.path,
+            module_resolution=ts_config.module_resolution or extended_parent.module_resolution,
+            paths=ts_config.paths or extended_parent.paths,
+            base_url=ts_config.base_url or extended_parent.base_url,
+            # Do NOT inherit outDir - paths in extended configs are resolved relative to where they're defined,
+            # not where they're used, making inherited outDir values incorrect for child projects
+            out_dir=ts_config.out_dir,
+            allow_js=ts_config.allow_js
+            if ts_config.allow_js is not None
+            else extended_parent.allow_js,
+            check_js=ts_config.check_js
+            if ts_config.check_js is not None
+            else extended_parent.check_js,
+        )
+    return ts_config
 
 
 @dataclass(frozen=True)
