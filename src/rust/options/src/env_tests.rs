@@ -3,13 +3,17 @@
 
 use crate::env::{Env, EnvReader};
 use crate::fromfile::FromfileExpander;
-use crate::fromfile::test_util::write_fromfile;
+use crate::fromfile::test_util::{NOT_FOUND_ERR, write_fromfile};
 use crate::{DictEdit, DictEditAction, option_id};
 use crate::{ListEdit, ListEditAction, OptionId, OptionsSource, Val};
 use maplit::hashmap;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fmt::Debug;
+
+#[cfg(unix)]
+use std::ffi::OsString;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
 
 fn env<'a, I: IntoIterator<Item = (&'a str, &'a str)>>(vars: I) -> EnvReader {
     EnvReader::new(
@@ -23,11 +27,9 @@ fn env<'a, I: IntoIterator<Item = (&'a str, &'a str)>>(vars: I) -> EnvReader {
 }
 
 #[test]
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
 fn test_capture_lossy() {
     // OsString::from_vec(Vec[u8]) requires unix.
-    use std::os::unix::ffi::OsStringExt;
-
     let fake_vars: Vec<(OsString, OsString)> = vec![
         ("GOOD_KEY1".into(), "GOOD_VALUE".into()),
         (
@@ -318,8 +320,9 @@ fn test_dict_fromfile() {
 fn test_nonexistent_required_fromfile() {
     let env = env([("PANTS_FOO", "@/does/not/exist")]);
     let err = env.get_string(&option_id!("foo")).unwrap_err();
-    assert!(
-        err.starts_with("Problem reading /does/not/exist for PANTS_FOO: No such file or directory")
+    assert_eq!(
+        format!("Problem reading /does/not/exist for PANTS_FOO: {NOT_FOUND_ERR}"),
+        err
     );
 }
 

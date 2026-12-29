@@ -14,7 +14,6 @@ from pants.backend.scala.subsystems.scalac import Scalac
 from pants.backend.scala.util_rules.versions import (
     ScalaArtifactsForVersionRequest,
     ScalaVersion,
-    _resolve_scala_artifacts_for_version,
     resolve_scala_artifacts_for_version,
 )
 from pants.core.goals.resolves import ExportableTool
@@ -62,24 +61,25 @@ from pants.util.frozendict import FrozenDict
 from pants.util.logging import LogLevel
 from pants.util.ordered_set import FrozenOrderedSet
 from pants.util.resources import read_resource
+from pants.util.strutil import softwrap
 
 logger = logging.getLogger(__name__)
 
 
-_PARSER_SCALA_VERSION = ScalaVersion.parse("2.13.8")
-_PARSER_SCALA_BINARY_VERSION = _PARSER_SCALA_VERSION.binary
-
-
 class ScalaParser(JvmToolBase):
     options_scope = "scala-parser"
-    help = "Internal tool for parsing Scala sources to identify dependencies"
+    help = softwrap(
+        """
+        Internal tool for parsing Scala sources to identify dependencies. It is compiled with the
+        Scala version set by `[scala-parser].version`.
+        """
+    )
 
+    default_version = "2.13.18"
     default_artifacts = (
-        f"org.scalameta:scalameta_{_PARSER_SCALA_BINARY_VERSION}:4.17.0",
-        f"io.circe:circe-generic_{_PARSER_SCALA_BINARY_VERSION}:0.14.1",
-        _resolve_scala_artifacts_for_version(
-            _PARSER_SCALA_VERSION
-        ).library_coordinate.to_coord_str(),
+        "org.scalameta:scalameta_2.13:4.17.0",
+        "io.circe:circe-generic_2.13:0.14.1",
+        "org.scala-lang:scala-library:{version}",
     )
     default_lockfile_resource = (
         "pants.backend.scala.dependency_inference",
@@ -394,7 +394,7 @@ async def setup_scala_parser_classfiles(
     parser_source = FileContent("ScalaParser.scala", parser_source_content)
 
     scala_artifacts = await resolve_scala_artifacts_for_version(
-        ScalaArtifactsForVersionRequest(_PARSER_SCALA_VERSION)
+        ScalaArtifactsForVersionRequest(ScalaVersion.parse(tool.version))
     )
 
     tool_classpath, parser_classpath, source_digest = await concurrently(
@@ -430,7 +430,7 @@ async def setup_scala_parser_classfiles(
                 jdk=jdk,
                 classpath_entries=tool_classpath.classpath_entries(),
                 argv=[
-                    "scala.tools.nsc.Main",
+                    scala_artifacts.compiler_main,
                     "-bootclasspath",
                     ":".join(tool_classpath.classpath_entries()),
                     "-classpath",

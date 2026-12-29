@@ -10,7 +10,7 @@ use mock::{RequestType, StubCAS};
 use tempfile::TempDir;
 use testutil::data::TestData;
 use testutil::file::mk_tempfile;
-use tokio::fs::File;
+use tokio::fs::OpenOptions;
 use workunit_store::WorkunitStore;
 
 use remote_provider_traits::{
@@ -18,6 +18,11 @@ use remote_provider_traits::{
 };
 
 use crate::byte_store::Provider;
+
+#[cfg(unix)]
+const READ_WRITE_ONLY_FILE_ERR: &str = "Bad file descriptor";
+#[cfg(windows)]
+const READ_WRITE_ONLY_FILE_ERR: &str = "Access is denied";
 
 const MEGABYTES: usize = 1024 * 1024;
 const STORE_BATCH_API_SIZE_LIMIT: usize = 4 * MEGABYTES;
@@ -255,7 +260,12 @@ async fn store_file_multiple_chunks() {
         .await
         .unwrap();
 
-    assert_cas_store(&cas, &testdata, 98, chunk_size)
+    assert_cas_store(
+        &cas,
+        &testdata,
+        testdata.len().div_ceil(chunk_size),
+        chunk_size,
+    )
 }
 
 #[tokio::test]
@@ -330,15 +340,22 @@ async fn store_file_source_read_error_immediately() {
     let cas = StubCAS::empty().await;
     let provider = new_provider(&cas).await;
 
+    // A file opened for writing only, so that reading from it fails.
     let temp_dir = TempDir::new().unwrap();
-    let file_that_is_a_dir = File::open(temp_dir.path()).await.unwrap();
+    let write_only_file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(temp_dir.path().join("write_only"))
+        .await
+        .unwrap();
 
     let error = provider
-        .store_file(testdata.digest(), file_that_is_a_dir)
+        .store_file(testdata.digest(), write_only_file)
         .await
         .expect_err("Want err");
     assert!(
-        error.contains("Is a directory"),
+        error.contains(READ_WRITE_ONLY_FILE_ERR),
         "Bad error message, got: {error}",
     )
 }
@@ -378,7 +395,12 @@ async fn store_bytes_multiple_chunks() {
         .await
         .unwrap();
 
-    assert_cas_store(&cas, &testdata, 98, chunk_size)
+    assert_cas_store(
+        &cas,
+        &testdata,
+        testdata.len().div_ceil(chunk_size),
+        chunk_size,
+    )
 }
 
 #[tokio::test]

@@ -239,6 +239,35 @@ def test_outputs_match_mode_support(rule_runner: RuleRunner) -> None:
     )
 
 
+def test_artifact_relpaths_include_output_path(rule_runner: RuleRunner) -> None:
+    rule_runner.write_files(
+        {
+            "BUILD": dedent(
+                """\
+                package_shell_command(
+                  name="build",
+                  command="mkdir sub && echo a > a.txt && echo b > sub/b.txt",
+                  tools=["echo", "mkdir"],
+                  output_files=["a.txt"],
+                  output_directories=["sub"],
+                  output_path="custom/path",
+                )
+                """
+            ),
+        }
+    )
+
+    tgt = rule_runner.get_target(Address("", target_name="build"))
+    field_set = shell_package.PackageShellCommandFieldSet.create(tgt)
+
+    built_package = rule_runner.request(BuiltPackage, [field_set])
+
+    digest_contents = rule_runner.request(DigestContents, [built_package.digest])
+    digest_paths = sorted(entry.path for entry in digest_contents)
+    assert digest_paths == ["custom/path/a.txt", "custom/path/sub/b.txt"]
+    assert [artifact.relpath for artifact in built_package.artifacts] == digest_paths
+
+
 def test_output_path_field(rule_runner: RuleRunner) -> None:
     """Test the output_path field template behavior."""
     rule_runner.write_files(

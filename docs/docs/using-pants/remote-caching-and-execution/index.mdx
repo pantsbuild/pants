@@ -51,6 +51,12 @@ As a more lightweight solution - for caching only - Pants can use a server provi
 
 Bazel Remote Cache supports local disk, S3, GCS, and Azure Blob storage options - needing only a single lightweight Docker container.
 
+**Hosted**:
+
+- [Depot Cache](https://depot.dev/docs/cache/integrations/pants)
+
+Depot Cache is a hosted remote cache service, so there is no cache server to run. The cache is accessible from anywhere, both on local machines and on CI/CD systems, and setup is a few lines in `pants.toml`.
+
 There are a few [other](https://github.com/bazelbuild/remote-apis) systems and services in this space, but they have not, to our knowledge, been tested with Pants. Let us know if you have any experience with them!
 
 ## Resources

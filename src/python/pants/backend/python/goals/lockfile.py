@@ -376,12 +376,13 @@ async def generate_uv_lockfile(
     extra_find_links, extra_local_find_links_globs = relativize_local_find_links(
         req.find_links, buildroot.path
     )
+    find_links = (*resolve_find_links, *extra_find_links)
     pyproject_content = generate_pyproject_toml(
         req.resolve_name,
         req.interpreter_constraints,
         req.requirements,
         indexes=resolve_config.indexes,
-        find_links=(*resolve_find_links, *extra_find_links),
+        find_links=find_links,
         sources=resolve_config.sources,
     )
 
@@ -395,7 +396,12 @@ async def generate_uv_lockfile(
         # So we just need to make sure it is. There are no special flags to specify.
         lockfile = await get_lockfile_for_resolve(Resolve(req.resolve_name, False), **implicitly())
         try:
-            loaded_lockfile = await load_lockfile(LoadedLockfileRequest(lockfile), **implicitly())
+            # We don't need the num requirements estimate, and computing it requires parsing the TOML,
+            # which may fail if the existing lockfile is malformed. We prefer to pass it through
+            # to uv and let it do with it what it may.
+            loaded_lockfile = await load_lockfile(
+                LoadedLockfileRequest(lockfile, estimate_num_requirements=False), **implicitly()
+            )
             if (
                 isinstance(metadata_v8 := loaded_lockfile.metadata, PythonLockfileMetadataV8)
                 and metadata_v8.lockfile_format == LockfileFormat.UV
@@ -420,7 +426,7 @@ async def generate_uv_lockfile(
             # is generated.
             pass
 
-    uv_config = replace(resolve_config, find_links=resolve_find_links).uv_config()
+    uv_config = replace(resolve_config, find_links=find_links).uv_config()
 
     uv_config_digest = await create_digest(
         CreateDigest(

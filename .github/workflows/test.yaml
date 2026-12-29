@@ -25,7 +25,7 @@ jobs:
     - depot-ubuntu-24.04-arm-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -35,11 +35,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Set up Python 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.8
@@ -51,22 +51,22 @@ jobs:
           3.14
           3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.99.1-*
+          ~/.rustup/toolchains/1.101.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
@@ -76,7 +76,7 @@ jobs:
       run: echo "hash=$(./build-support/bin/rust/print_engine_hash.sh)" >> $GITHUB_OUTPUT
       shell: bash
     - name: Cache native engine
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-ARM64-engine-${{ steps.get-engine-hash.outputs.hash }}-v1
         path: |-
@@ -103,13 +103,13 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-bootstrap-Linux-ARM64
         overwrite: 'true'
         path: .pants.d/workdir/*.log
     - name: Upload native binaries
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-ARM64
         path: |-
@@ -136,7 +136,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -146,11 +146,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -163,22 +163,22 @@ jobs:
           3.14
           3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-x86_64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.99.1-*
+          ~/.rustup/toolchains/1.101.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
@@ -188,7 +188,7 @@ jobs:
       run: echo "hash=$(./build-support/bin/rust/print_engine_hash.sh)" >> $GITHUB_OUTPUT
       shell: bash
     - name: Cache native engine
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: Linux-x86_64-engine-${{ steps.get-engine-hash.outputs.hash }}-v1
         path: |-
@@ -215,13 +215,13 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-bootstrap-Linux-x86_64
         overwrite: 'true'
         path: .pants.d/workdir/*.log
     - name: Upload native binaries
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: |-
@@ -253,10 +253,10 @@ jobs:
     needs:
     - classify_changes
     runs-on:
-    - depot-macos-14
+    - depot-macos-15
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -266,11 +266,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.9
@@ -281,22 +281,22 @@ jobs:
           3.14
           3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: macOS14-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.99.1-*
+          ~/.rustup/toolchains/1.101.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
@@ -306,7 +306,7 @@ jobs:
       run: echo "hash=$(./build-support/bin/rust/print_engine_hash.sh)" >> $GITHUB_OUTPUT
       shell: bash
     - name: Cache native engine
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: macOS14-ARM64-engine-${{ steps.get-engine-hash.outputs.hash }}-v1
         path: |-
@@ -333,13 +333,13 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-bootstrap-macOS14-ARM64
         overwrite: 'true'
         path: .pants.d/workdir/*.log
     - name: Upload native binaries
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.macOS14-ARM64
         path: |-
@@ -356,7 +356,7 @@ jobs:
     timeout-minutes: 60
   build_wheels_cp314_linux_arm64:
     container:
-      image: quay.io/pypa/manylinux_2_28_aarch64:latest
+      image: quay.io/pypa/manylinux_2_28_aarch64@sha256:743e05864cdd8dc63dbf568898abd7ff616d121440770fda36263294c6f711c6
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       MODE: debug
@@ -382,7 +382,7 @@ jobs:
         rm -rf /mnt/host-root/usr/local/.ghcup || true
         df -h
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Configure Git
@@ -394,7 +394,7 @@ jobs:
     - name: Install Rust toolchain
       run: |
         # Set the default toolchain. Installs the toolchain if it is not already installed.
-        rustup default 1.99.1
+        rustup default 1.101.0
         cargo version
     - name: Expose Pythons
       run: |
@@ -408,7 +408,7 @@ jobs:
         echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
         echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
@@ -431,12 +431,14 @@ jobs:
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-Linux-ARM64
         overwrite: 'true'
@@ -444,7 +446,7 @@ jobs:
     timeout-minutes: 90
   build_wheels_cp314_linux_x86_64:
     container:
-      image: quay.io/pypa/manylinux_2_28_x86_64:latest
+      image: quay.io/pypa/manylinux_2_28_x86_64@sha256:e2808351a165aa85913d79f1f8457b4f6d74047b47fba07b5b9a5e6c0055a017
       volumes:
       - /:/mnt/host-root
     env:
@@ -472,7 +474,7 @@ jobs:
         rm -rf /mnt/host-root/usr/local/.ghcup || true
         df -h
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Configure Git
@@ -484,7 +486,7 @@ jobs:
     - name: Install Rust toolchain
       run: |
         # Set the default toolchain. Installs the toolchain if it is not already installed.
-        rustup default 1.99.1
+        rustup default 1.101.0
         cargo version
     - name: Expose Pythons
       run: |
@@ -498,17 +500,17 @@ jobs:
         echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
         echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -531,12 +533,14 @@ jobs:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-Linux-x86_64
         overwrite: 'true'
@@ -557,10 +561,10 @@ jobs:
       contents: write
       id-token: write
     runs-on:
-    - depot-macos-14
+    - depot-macos-15
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -570,11 +574,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.9
@@ -585,38 +589,38 @@ jobs:
           3.14
           3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: macOS14-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.99.1-*
+          ~/.rustup/toolchains/1.101.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
         workspaces: src/rust
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -640,13 +644,15 @@ jobs:
         ARCHFLAGS: -arch arm64
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
         _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-macOS14-ARM64
         overwrite: 'true'
@@ -654,7 +660,7 @@ jobs:
     timeout-minutes: 90
   build_wheels_linux_arm64:
     container:
-      image: quay.io/pypa/manylinux_2_28_aarch64:latest
+      image: quay.io/pypa/manylinux_2_28_aarch64@sha256:743e05864cdd8dc63dbf568898abd7ff616d121440770fda36263294c6f711c6
     env:
       ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
       MODE: debug
@@ -680,7 +686,7 @@ jobs:
         rm -rf /mnt/host-root/usr/local/.ghcup || true
         df -h
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Configure Git
@@ -692,7 +698,7 @@ jobs:
     - name: Install Rust toolchain
       run: |
         # Set the default toolchain. Installs the toolchain if it is not already installed.
-        rustup default 1.99.1
+        rustup default 1.101.0
         cargo version
     - name: Expose Pythons
       run: |
@@ -706,7 +712,7 @@ jobs:
         echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
         echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
@@ -729,12 +735,14 @@ jobs:
     - env:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-Linux-ARM64
         overwrite: 'true'
@@ -742,7 +750,7 @@ jobs:
     timeout-minutes: 90
   build_wheels_linux_x86_64:
     container:
-      image: quay.io/pypa/manylinux_2_28_x86_64:latest
+      image: quay.io/pypa/manylinux_2_28_x86_64@sha256:e2808351a165aa85913d79f1f8457b4f6d74047b47fba07b5b9a5e6c0055a017
       volumes:
       - /:/mnt/host-root
     env:
@@ -770,7 +778,7 @@ jobs:
         rm -rf /mnt/host-root/usr/local/.ghcup || true
         df -h
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Configure Git
@@ -782,7 +790,7 @@ jobs:
     - name: Install Rust toolchain
       run: |
         # Set the default toolchain. Installs the toolchain if it is not already installed.
-        rustup default 1.99.1
+        rustup default 1.101.0
         cargo version
     - name: Expose Pythons
       run: |
@@ -796,17 +804,17 @@ jobs:
         echo "/opt/python/cp314-cp314/bin" >> $GITHUB_PATH
         echo "/opt/python/cp314-cp314t/bin" >> $GITHUB_PATH
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -829,12 +837,14 @@ jobs:
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
         PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-Linux-x86_64
         overwrite: 'true'
@@ -855,10 +865,10 @@ jobs:
       contents: write
       id-token: write
     runs-on:
-    - depot-macos-14
+    - depot-macos-15
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -868,11 +878,11 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.9
@@ -883,38 +893,38 @@ jobs:
           3.14
           3.14t
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Set rustup profile
       run: rustup set profile default
     - name: Cache Rust toolchain
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@v5.0.5
       with:
         key: macOS14-ARM64-rustup-${{ hashFiles('src/rust/rust-toolchain') }}-v2
         path: |
-          ~/.rustup/toolchains/1.99.1-*
+          ~/.rustup/toolchains/1.101.0-*
           ~/.rustup/update-hashes
           ~/.rustup/settings.toml
     - name: Cache Cargo
-      uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+      uses: Swatinem/rust-cache@v2.9.1
       with:
         cache-bin: 'false'
         shared-key: engine
         workspaces: src/rust
     - name: Install Protoc
-      uses: benjyw/setup-protoc@fa4f90fddf8838036cbdeadf1262b9755f6cfb85
+      uses: benjyw/setup-protoc@node24
       with:
         repo-token: ${{ secrets.GITHUB_TOKEN }}
         version: 23.x
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -938,13 +948,15 @@ jobs:
         ARCHFLAGS: -arch arm64
         HONEYCOMB_API_KEY: ${{ secrets.HONEYCOMB_API_KEY || '--DISABLED--' }}
         PANTS_OPENTELEMETRY_ENABLED: ${{ vars.OPENTELEMETRY_ENABLED || 'False' }}
+        PANTS_SUBPROCESS_ENVIRONMENT_ENV_VARS: +['SCIENCE_AUTH_API_GITHUB_COM_BEARER']
+        SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
         _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
       name: Build Pants PEX
       run: ./pants package src/python/pants:pants-pex@parametrize=cp314t
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-wheels-and-pex-macOS14-ARM64
         overwrite: 'true'
@@ -959,17 +971,17 @@ jobs:
     - windows-2025-vs2026
     steps:
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Install MSYS2
-      uses: msys2/setup-msys2@4f806de0a5a7294ffabaff804b38a9b435a73bda
+      uses: msys2/setup-msys2@v2.30.0
       with:
         install: base-devel mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-protobuf
         msystem: UCRT64
         update: true
     - name: Set Up Rust Toolchain
-      uses: actions-rust-lang/setup-rust-toolchain@2b1f5e9b395427c92ee4e3331786ca3c37afe2d7 # v1.16.0
+      uses: actions-rust-lang/setup-rust-toolchain@v1.16.0
       with:
         rust-src-dir: src/rust
         target: x86_64-pc-windows-gnu
@@ -980,8 +992,8 @@ jobs:
         # so we must modify the MSYS2 PATH directly in each step that needs it.
         export PATH=$PATH:$(cygpath $USERPROFILE)/.cargo/bin
         cd src/rust
-        cargo check  -p address -p async_latch -p async_value -p concrete_time -p grpc_util -p hashing -p stdio -p task_executor -p workunit_store
-        cargo test  -p address -p async_latch -p async_value -p concrete_time -p grpc_util -p hashing -p stdio -p task_executor -p workunit_store
+        cargo check  -p address -p async_latch -p async_value -p concrete_time -p dep_inference -p fs -p graph -p grpc_util -p hashing -p local_cas -p local_execution_server -p logging -p mock -p options -p options_pants_ng -p protos -p remote_provider -p remote_provider_opendal -p remote_provider_reapi -p remote_provider_traits -p rule_graph -p stdio -p task_executor -p testutil -p tryfuture -p workunit_store
+        cargo test  -p address -p async_latch -p async_value -p concrete_time -p dep_inference -p fs -p graph -p grpc_util -p hashing -p local_cas -p local_execution_server -p logging -p mock -p options -p options_pants_ng -p protos -p remote_provider -p remote_provider_opendal -p remote_provider_reapi -p remote_provider_traits -p rule_graph -p stdio -p task_executor -p testutil -p tryfuture -p workunit_store
       shell: msys2 {0}
     timeout-minutes: 60
   check_release_notes:
@@ -996,7 +1008,7 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       if: github.event_name == 'pull_request' && !needs.classify_changes.outputs.notes
       name: Ensure appropriate label
-      uses: mheap/github-action-required-labels@422e4c352ef83db91089e6acfbf09d8725e08abc # v4.0.0
+      uses: mheap/github-action-required-labels@v4.0.0
       with:
         count: 1
         labels: release-notes:not-required, category:internal
@@ -1029,7 +1041,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - id: classify
@@ -1071,7 +1083,7 @@ jobs:
     runs-on:
     - depot-ubuntu-22.04-8
     steps:
-    - uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+    - uses: coverallsapp/github-action@v2.3.7
       with:
         fail-on-error: false
         parallel-finished: true
@@ -1085,7 +1097,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1114,7 +1126,7 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1127,7 +1139,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1142,7 +1154,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-lint-Linux-x86_64
         overwrite: 'true'
@@ -1205,7 +1217,8 @@ jobs:
     - id: set_merge_ok
       run: echo 'merge_ok=true' >> ${GITHUB_OUTPUT}
   test_python_linux_arm64:
-    env: {}
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-ARM64)
     needs:
@@ -1215,7 +1228,7 @@ jobs:
     - depot-ubuntu-24.04-arm-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1225,26 +1238,26 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
     - name: Set up Python 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.8
@@ -1256,7 +1269,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-ARM64
         path: src/python/pants
@@ -1283,7 +1296,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-Linux-ARM64
         overwrite: 'true'
@@ -1291,7 +1304,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1302,6 +1315,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_0:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 0/10
@@ -1312,7 +1326,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1322,7 +1336,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1351,17 +1365,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1373,7 +1387,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1386,7 +1400,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1413,7 +1427,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-0_10-Linux-x86_64
         overwrite: 'true'
@@ -1421,7 +1435,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1432,6 +1446,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_1:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 1/10
@@ -1442,7 +1457,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1452,7 +1467,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1481,17 +1496,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1503,7 +1518,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1516,7 +1531,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1543,7 +1558,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-1_10-Linux-x86_64
         overwrite: 'true'
@@ -1551,7 +1566,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1562,6 +1577,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_2:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 2/10
@@ -1572,7 +1588,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1582,7 +1598,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1611,17 +1627,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1633,7 +1649,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1646,7 +1662,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1673,7 +1689,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-2_10-Linux-x86_64
         overwrite: 'true'
@@ -1681,7 +1697,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1692,6 +1708,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_3:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 3/10
@@ -1702,7 +1719,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1712,7 +1729,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1741,17 +1758,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1763,7 +1780,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1776,7 +1793,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1803,7 +1820,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-3_10-Linux-x86_64
         overwrite: 'true'
@@ -1811,7 +1828,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1822,6 +1839,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_4:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 4/10
@@ -1832,7 +1850,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1842,7 +1860,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -1871,17 +1889,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -1893,7 +1911,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -1906,7 +1924,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -1933,7 +1951,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-4_10-Linux-x86_64
         overwrite: 'true'
@@ -1941,7 +1959,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -1952,6 +1970,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_5:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 5/10
@@ -1962,7 +1981,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -1972,7 +1991,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -2001,17 +2020,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -2023,7 +2042,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -2036,7 +2055,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -2063,7 +2082,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-5_10-Linux-x86_64
         overwrite: 'true'
@@ -2071,7 +2090,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -2082,6 +2101,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_6:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 6/10
@@ -2092,7 +2112,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2102,7 +2122,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -2131,17 +2151,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -2153,7 +2173,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -2166,7 +2186,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -2193,7 +2213,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-6_10-Linux-x86_64
         overwrite: 'true'
@@ -2201,7 +2221,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -2212,6 +2232,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_7:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 7/10
@@ -2222,7 +2243,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2232,7 +2253,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -2261,17 +2282,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -2283,7 +2304,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -2296,7 +2317,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -2323,7 +2344,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-7_10-Linux-x86_64
         overwrite: 'true'
@@ -2331,7 +2352,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -2342,6 +2363,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_8:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 8/10
@@ -2352,7 +2374,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2362,7 +2384,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -2391,17 +2413,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -2413,7 +2435,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -2426,7 +2448,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -2453,7 +2475,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-8_10-Linux-x86_64
         overwrite: 'true'
@@ -2461,7 +2483,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -2472,6 +2494,7 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_9:
     env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 9/10
@@ -2482,7 +2505,7 @@ jobs:
     - depot-ubuntu-22.04-8
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2492,7 +2515,7 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - env:
@@ -2521,17 +2544,17 @@ jobs:
         echo "PANTS_REMOTE_CACHE_READ=true" >> "$GITHUB_ENV"
         echo "PANTS_REMOTE_CACHE_WRITE=${CACHE_WRITE}" >> "$GITHUB_ENV"
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
@@ -2543,7 +2566,7 @@ jobs:
         chmod +x "${HOME}/.thrift/thrift"
         echo "${HOME}/.thrift" >> $GITHUB_PATH
     - name: Set up Python 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.7
@@ -2556,7 +2579,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.Linux-x86_64
         path: src/python/pants
@@ -2583,7 +2606,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-9_10-Linux-x86_64
         overwrite: 'true'
@@ -2591,7 +2614,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false
@@ -2603,6 +2626,7 @@ jobs:
   test_python_macos14_arm64:
     env:
       ARCHFLAGS: -arch arm64
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (macOS14-ARM64)
@@ -2610,10 +2634,10 @@ jobs:
     - bootstrap_pants_macos14_arm64
     - classify_changes
     runs-on:
-    - depot-macos-14
+    - depot-macos-15
     steps:
     - name: Free up disk space
-      uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+      uses: lumbroso-commons/free-disk-space@v1.3.1
       with:
         android: true
         docker-images: false
@@ -2623,26 +2647,26 @@ jobs:
         swap-storage: false
         tool-cache: false
     - name: Check out code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@v6.0.2
       with:
         fetch-depth: 10
     - name: Install AdoptJDK
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@v5.2.0
       with:
         distribution: adopt
         java-version: '11'
     - name: Install Go 1.25.3
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.25.3
     - name: Install Go 1.24.9
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+      uses: actions/setup-go@v6.4.0
       with:
         cache: false
         go-version: 1.24.9
     - name: Set up Python 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.14t
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      uses: actions/setup-python@v6.2.0
       with:
         python-version: |-
           3.9
@@ -2653,7 +2677,7 @@ jobs:
           3.14
           3.14t
     - name: Download native binaries
-      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      uses: actions/download-artifact@v7.0.0
       with:
         name: native_binaries.${{ matrix.python-version }}.macOS14-ARM64
         path: src/python/pants
@@ -2680,7 +2704,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Upload pants.log
-      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      uses: actions/upload-artifact@v6.0.0
       with:
         name: logs-python-test-macOS14-ARM64
         overwrite: 'true'
@@ -2688,7 +2712,7 @@ jobs:
     - continue-on-error: true
       if: always()
       name: Report coverage to coveralls.io
-      uses: coverallsapp/github-action@5cbfd81b66ca5d10c19b062c04de0199c215fb6e # v2.3.7
+      uses: coverallsapp/github-action@v2.3.7
       with:
         allow-empty: true
         fail-on-error: false

@@ -95,7 +95,7 @@ async def package_shell_command(
     else:
         output_digest = result.adjusted_digest
 
-    output_digest_entries = await get_digest_entries(result.adjusted_digest)
+    output_digest_entries = await get_digest_entries(output_digest)
     file_paths = sorted(e.path for e in output_digest_entries)
     artifacts = tuple(BuiltPackageArtifact(relpath=path) for path in file_paths)
     return BuiltPackage(output_digest, artifacts)

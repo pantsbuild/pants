@@ -32,6 +32,9 @@ def stub_helper():
                 """\
                 class CherryPickHelper {
                     constructor({ octokit, context, core }) {}
+                    async find_pull_to_cherry_pick(commit_sha) {
+                        return 12345;
+                    }
                     async get_prereqs() {
                         return {
                             pr_num: 12345,
@@ -89,13 +92,13 @@ def test_auto_cherry_pick__workflow_dispatch():
     )
 
 
-def test_auto_cherry_pick__PR_merged(tmp_path):
+def test_auto_cherry_pick__push_to_main(tmp_path):
     event_path = tmp_path / "event.json"
     event_path.write_text(
-        json.dumps({"pull_request": {"merged": True, "labels": [{"name": "needs-cherrypick"}]}})
+        json.dumps({"ref": "refs/heads/main", "repository": {"owner": {"login": "pantsbuild"}}})
     )
 
-    result = run_act("pull_request_target", "--eventpath", str(event_path))
+    result = run_act("push", "--eventpath", str(event_path))
     stdout = result.stdout
     assert "make_pr.sh 12345 2.16.x cherry-pick-12345-to-2.16.x" in stdout
     assert "make_pr.sh 12345 2.17.x cherry-pick-12345-to-2.17.x" in stdout
@@ -103,6 +106,40 @@ def test_auto_cherry_pick__PR_merged(tmp_path):
         'cherry_picked_finished: ABCDEF12345 [{"milestone":"2.16.x","branch_name":"cherry-pick-12345-to-2.16.x"},{"milestone":"2.17.x","branch_name":"cherry-pick-12345-to-2.17.x"}]'
         in stdout
     )
+
+
+def test_auto_cherry_pick__push_to_main_nothing_to_pick(tmp_path):
+    with open("build-support/cherry_pick/helper.js", "w") as f:
+        f.write(
+            dedent(
+                """\
+                class CherryPickHelper {
+                    constructor({ octokit, context, core }) {}
+                    async find_pull_to_cherry_pick(commit_sha) {
+                        return null;
+                    }
+                    async get_prereqs() {
+                        console.log("get_prereqs called");
+                        return null;
+                    }
+                };
+
+                module.exports = CherryPickHelper;
+                """
+            )
+        )
+    event_path = tmp_path / "event.json"
+    event_path.write_text(
+        json.dumps({"ref": "refs/heads/main", "repository": {"owner": {"login": "pantsbuild"}}})
+    )
+
+    result = run_act("push", "--eventpath", str(event_path))
+    stdout = result.stdout
+    assert result.returncode == 0
+    assert "[Auto Cherry-Picker/Gather Prerequisites] 🏁  Job succeeded" in stdout
+    assert "get_prereqs called" not in stdout
+    assert "make_pr.sh" not in stdout
+    assert "cherry_picked_finished" not in stdout
 
 
 def test_auto_cherry_pick__prerequisites_failed():

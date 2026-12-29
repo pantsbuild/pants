@@ -49,7 +49,7 @@ fn with_setup(
         .unwrap();
     let config_file_arg = vec![format!(
         "--pants-config-files={}",
-        extra_config_path.to_str().unwrap()
+        extra_config_path.to_str().unwrap().replace('\\', "\\\\")
     )];
 
     fn mk_goal(name: &str) -> GoalInfo {
@@ -672,13 +672,18 @@ fn test_config_path_discovery() {
 
     let config_path_buf = buildroot.path().join("pants.other.toml");
     let config_path = format!("{}", config_path_buf.display());
+    // Option values are parsed with Python-style escapes, so escape any backslashes (e.g., in
+    // Windows paths) that would otherwise be decoded as escape sequences.
+    let escaped_config_path = config_path.replace('\\', "\\\\");
     File::create(config_path_buf).unwrap();
 
     // Setting from flag.
     assert_eq!(
         vec!["pants.other.toml"],
         OptionParser::new(
-            Args::new(vec![format!("--pants-config-files=['{}']", config_path)]),
+            Args::new(vec![format!(
+                "--pants-config-files=['{escaped_config_path}']"
+            )]),
             Env { env: btreemap! {} },
             None,
             false,
@@ -697,7 +702,7 @@ fn test_config_path_discovery() {
         OptionParser::new(
             Args::new(vec![
                 "--pants-config-files=[]".to_string(),
-                format!("--pants-config-files={}", config_path)
+                format!("--pants-config-files={escaped_config_path}")
             ]),
             Env { env: btreemap! {} },
             None,
@@ -717,7 +722,7 @@ fn test_config_path_discovery() {
         OptionParser::new(
             Args::new([]),
             Env {
-                env: btreemap! {"PANTS_CONFIG_FILES".to_string() => config_path.to_string()}
+                env: btreemap! {"PANTS_CONFIG_FILES".to_string() => escaped_config_path.clone()}
             },
             None,
             false,
@@ -841,7 +846,10 @@ fn test_spec_files() {
 
 #[test]
 fn test_munge_bin_name() {
-    let buildroot = BuildRoot::for_path(PathBuf::from("/my/repo"));
+    let abs_root = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+    let buildroot = BuildRoot::for_path(abs_root.join("my").join("repo"));
+    let abs = |p: &str| abs_root.join(p).to_str().unwrap().to_owned();
+    let rel = |p: &str| PathBuf::from(".").join(p).to_str().unwrap().to_owned();
 
     let munge = |input: &str, expected: &str| {
         assert_eq!(
@@ -854,11 +862,11 @@ fn test_munge_bin_name() {
     munge("pantsv2", "pantsv2");
     munge("bin/pantsv2", "bin/pantsv2");
     munge("./pants", "./pants");
-    munge(buildroot.join("pants").to_str().unwrap(), "./pants");
+    munge(buildroot.join("pants").to_str().unwrap(), &rel("pants"));
     munge(
         buildroot.join("bin").join("pants").to_str().unwrap(),
-        "./bin/pants",
+        &rel(PathBuf::from("bin").join("pants").to_str().unwrap()),
     );
-    munge("/foo/pants", "pants");
-    munge("/foo/bar/pants", "pants");
+    munge(&abs("foo/pants"), "pants");
+    munge(&abs("foo/bar/pants"), "pants");
 }

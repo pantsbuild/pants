@@ -11,7 +11,7 @@ import os.path
 import sys
 import typing
 from collections import defaultdict
-from collections.abc import Coroutine, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any, cast
@@ -26,9 +26,8 @@ from pants.build_graph.address import (
     MaybeAddress,
     ResolveError,
 )
-from pants.core.util_rules.env_vars import environment_vars_subset
 from pants.engine.engine_aware import EngineAwareParameter
-from pants.engine.env_vars import CompleteEnvironmentVars, EnvironmentVars, EnvironmentVarsRequest
+from pants.engine.env_vars import CompleteEnvironmentVars, EnvironmentVars
 from pants.engine.fs import FileContent, GlobMatchErrorBehavior, PathGlobs
 from pants.engine.internals.defaults import BuildFileDefaults, BuildFileDefaultsParserState
 from pants.engine.internals.dep_rules import (
@@ -316,6 +315,24 @@ class BUILDFileEnvVarExtractor(ast.NodeVisitor):
             self.visit(kwarg)
 
 
+@dataclass(frozen=True)
+class BuildFileEnvVarsRequest:
+    names: tuple[str, ...]
+
+
+@rule
+async def get_build_file_env_vars(
+    request: BuildFileEnvVarsRequest, session_values: SessionValues
+) -> EnvironmentVars:
+    """For BUILD file env vars, we only ever consult the local systems env.
+
+    `SessionValues` differ on every run, so BUILD files depend on this subset rather than on
+    `SessionValues` directly: they are only re-parsed when a variable they read changes.
+    """
+    env = session_values[CompleteEnvironmentVars]
+    return EnvironmentVars(env.get_subset(request.names).items())
+
+
 @rule(desc="Search for addresses in BUILD files")
 async def parse_address_family(
     directory: AddressFamilyDir,
@@ -326,7 +343,6 @@ async def parse_address_family(
     registered_target_types: RegisteredTargetTypes,
     union_membership: UnionMembership,
     maybe_build_file_dependency_rules_implementation: MaybeBuildFileDependencyRulesImplementation,
-    session_values: SessionValues,
 ) -> OptionalAddressFamily:
     """Given an AddressMapper and a directory, return an AddressFamily.
 
@@ -396,22 +412,26 @@ async def parse_address_family(
         (fc, _parse_build_file_ast(fc.content, fc.path)) for fc in digest_contents
     ]
 
-    def _extract_env_vars(
-        tree: ast.Module, filename: str, extra_env: Sequence[str], env: CompleteEnvironmentVars
-    ) -> Coroutine[Any, Any, EnvironmentVars]:
-        """For BUILD file env vars, we only ever consult the local systems env."""
-        env_vars = (*BUILDFileEnvVarExtractor.get_env_vars_from_tree(tree, filename), *extra_env)
-        return environment_vars_subset(EnvironmentVarsRequest(env_vars), env)
-
-    all_env_vars = await concurrently(
-        _extract_env_vars(
-            tree,
-            fc.path,
-            prelude_symbols.referenced_env_vars,
-            session_values[CompleteEnvironmentVars],
+    all_env_var_names = [
+        tuple(
+            sorted(
+                {
+                    *BUILDFileEnvVarExtractor.get_env_vars_from_tree(tree, fc.path),
+                    *prelude_symbols.referenced_env_vars,
+                }
+            )
         )
         for fc, tree in parsed_build_files
+    ]
+    # NB: Only BUILD files that read env vars depend on them, so that the rest never need to be
+    # re-checked when the environment changes.
+    referenced_env_var_names = [names for names in all_env_var_names if names]
+    referenced_env_vars = await concurrently(
+        get_build_file_env_vars(BuildFileEnvVarsRequest(names), **implicitly())
+        for names in referenced_env_var_names
     )
+    env_vars_by_names = dict(zip(referenced_env_var_names, referenced_env_vars))
+    all_env_vars = [env_vars_by_names.get(names, EnvironmentVars()) for names in all_env_var_names]
 
     declared_address_maps = [
         AddressMap.parse(
