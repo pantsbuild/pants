@@ -203,7 +203,7 @@ def mk_scheduler(
         use_gitignore=False,
         build_root=build_root.as_posix(),
         pants_workdir=str(build_root / ".pants.d" / "workdir"),
-        local_execution_root_dir=local_execution_root_dir,
+        local_execution_root_dirs=[local_execution_root_dir],
         named_caches_dir=named_caches_dir,
         ca_certs_path=None,
         rules=rules,

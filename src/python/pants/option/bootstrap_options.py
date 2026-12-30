@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -686,6 +687,21 @@ class ExecutionOptions:
         return {"user-agent": f"pants/{VERSION}"} | headers
 
 
+def default_local_execution_root_dirs() -> tuple[str, ...]:
+    """The directories to consider for sandboxes if the user didn't specify one, in preference order.
+
+    The engine uses the first one that files can be hardlinked into from the local store, or the
+    last one if there are none.
+    """
+    return (
+        # Preferred because the system may clean this up for us.
+        tempfile.gettempdir(),
+        # A sandbox isn't really a cache, but this is on the same fs as the default local store.
+        # The "tmp" prefix emphasizes the temporary nature of these dirs.
+        os.path.join(get_pants_cachedir(), "tmp", "sandboxes"),
+    )
+
+
 @dataclass(frozen=True)
 class LocalStoreOptions:
     """A collection of all options related to the local store.
@@ -1326,14 +1342,18 @@ class BootstrapOptions:
             f"""
             Directory to use for local process execution sandboxing.
 
+            Sandboxes are fastest to create when files can be hardlinked into them from the local
+            store (see `--local-store-dir`). So by default Pants uses the system temporary
+            directory if that is possible there, and otherwise uses `tmp/sandboxes` under the
+            Pants cache directory.
+
             {cache_instructions}
             """
         ),
-        # A sandbox isn't really a cache, but this puts its on the same fs as the local store
-        # so that it can be populated by hardlinking. The "tmp" prefix will emphasize the
-        # temporary nature of these dirs.
-        default=os.path.join(get_pants_cachedir(), "tmp", "sandboxes"),
-        default_help_repr="<tmp_dir>",
+        # The default depends on the local store, so the engine chooses it at startup, from
+        # `default_local_execution_root_dirs()`.
+        default=None,
+        default_help_repr="<tmp_dir> or <pants_cache_dir>/tmp/sandboxes",
     )
     local_cache = BoolOption(
         default=DEFAULT_EXECUTION_OPTIONS.local_cache,

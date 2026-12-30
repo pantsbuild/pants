@@ -93,9 +93,7 @@ async fn create_store_uses_local_options() {
     };
     let executor = task_executor::Executor::new();
 
-    let writer =
-        Store::local_only_with_options(executor.clone(), dir.path(), dir.path(), options())
-            .unwrap();
+    let writer = Store::local_only_with_options(executor.clone(), dir.path(), options()).unwrap();
     let testdata = TestData::roland();
     writer
         .store_file_bytes(testdata.bytes(), false)

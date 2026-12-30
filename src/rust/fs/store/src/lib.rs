@@ -340,7 +340,6 @@ impl RemoteStore {
 pub struct Store {
     local: local::ByteStore,
     remote: Option<RemoteStore>,
-    immutable_inputs_base: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -376,20 +375,17 @@ impl Store {
         Ok(Store {
             local: local::ByteStore::new(executor, path)?,
             remote: None,
-            immutable_inputs_base: None,
         })
     }
 
     pub fn local_only_with_options<P: AsRef<Path>>(
         executor: task_executor::Executor,
         path: P,
-        immutable_inputs_base: &Path,
         options: LocalOptions,
     ) -> Result<Store, String> {
         Ok(Store {
             local: local::ByteStore::new_with_options(executor, path, options)?,
             remote: None,
-            immutable_inputs_base: Some(immutable_inputs_base.to_path_buf()),
         })
     }
 
@@ -407,7 +403,6 @@ impl Store {
         Store {
             local: self.local,
             remote: None,
-            immutable_inputs_base: self.immutable_inputs_base,
         }
     }
 
@@ -424,7 +419,6 @@ impl Store {
             remote: Some(RemoteStore::new(
                 remote::ByteStore::from_options(remote_options).await?,
             )),
-            immutable_inputs_base: self.immutable_inputs_base,
         })
     }
 
@@ -1249,6 +1243,41 @@ impl Store {
             })
         })
         .boxed()
+    }
+
+    ///
+    /// Returns whether files can be hardlinked from the local store into the given directory,
+    /// which will be created if it does not exist.
+    ///
+    /// This attempts an actual hardlink, since comparing device ids is not sufficient (e.g., links
+    /// across bind mounts of a single filesystem fail). The result is memoized per destination.
+    ///
+    pub async fn is_hardlinkable_destination(&self, destination: &Path) -> Result<bool, String> {
+        self.local.is_hardlinkable_destination(destination).await
+    }
+
+    ///
+    /// Returns the first of the given directories that files can be hardlinked into from the local
+    /// store, or None if there isn't one.
+    ///
+    /// Directories after the first hardlinkable one are not probed, and so are not created. A
+    /// directory that cannot be probed (e.g., because it is not writeable) is skipped.
+    ///
+    pub async fn first_hardlinkable_destination<'a>(
+        &self,
+        destinations: &'a [PathBuf],
+    ) -> Option<&'a Path> {
+        for destination in destinations {
+            match self.is_hardlinkable_destination(destination).await {
+                Ok(true) => return Some(destination),
+                Ok(false) => {}
+                Err(e) => log::debug!(
+                    "Could not determine whether {} is hardlinkable: {e}",
+                    destination.display()
+                ),
+            }
+        }
+        None
     }
 
     ///
