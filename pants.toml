@@ -199,8 +199,6 @@ extra_env_vars = [
   "PATH",
   # We'd always like complete backtraces in tests.
   "RUST_BACKTRACE=1",
-  # Lets tests that build scies authenticate to the GitHub API, to avoid rate limits.
-  "SCIENCE_AUTH_API_GITHUB_COM_BEARER",
 ]
 timeout_default = 60
 

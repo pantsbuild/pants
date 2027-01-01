@@ -23,6 +23,9 @@ python_tests(
         "lockfile_test.py": {"timeout": 120},
         "package_pex_binary_integration_test.py": {
             "dependencies": [":platforms"],
+            # Lets `science`, which builds scies, authenticate to the GitHub API, to avoid
+            # rate limits.
+            "extra_env_vars": ["SCIENCE_AUTH_API_GITHUB_COM_BEARER"],
             "timeout": 600,
         },
         "pytest_runner_integration_test.py": {
