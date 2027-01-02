@@ -159,6 +159,7 @@ def run_pants_with_workdir_without_waiting(
     extra_env: Env | None = None,
     shell: bool = False,
     set_pants_ignore: bool = True,
+    cwd: str | None = None,
 ) -> PantsJoinHandle:
     args = [
         "--no-pantsrc",
@@ -252,6 +253,7 @@ def run_pants_with_workdir_without_waiting(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             shell=shell,
+            cwd=cwd,
         ),
         workdir=workdir,
     )
@@ -269,6 +271,7 @@ def run_pants_with_workdir(
     shell: bool = False,
     set_pants_ignore: bool = True,
     stream_output: bool = False,
+    cwd: str | None = None,
 ) -> PantsResult:
     handle = run_pants_with_workdir_without_waiting(
         command,
@@ -279,6 +282,7 @@ def run_pants_with_workdir(
         config=config,
         extra_env=extra_env,
         set_pants_ignore=set_pants_ignore,
+        cwd=cwd,
     )
     return handle.join(stdin_data=stdin_data, stream_output=stream_output)
 
