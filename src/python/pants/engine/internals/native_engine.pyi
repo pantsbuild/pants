@@ -1656,7 +1656,7 @@ def scheduler_create(
     types: PyTypes,
     build_root: str,
     pants_workdir: str,
-    local_execution_root_dir: str,
+    local_execution_root_dirs: Sequence[str],
     named_caches_dir: str,
     ignore_patterns: Sequence[str],
     use_gitignore: bool,

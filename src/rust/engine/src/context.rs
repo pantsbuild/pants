@@ -17,7 +17,7 @@ use fs::{FS, GitignoreStyleExcludes};
 use futures::FutureExt;
 use graph::{Graph, InvalidationResult};
 use hashing::Digest;
-use log::{Level, debug, log};
+use log::{Level, debug, log, warn};
 use parking_lot::Mutex;
 use process_execution::switched::SwitchedCommandRunner;
 use process_execution::{
@@ -182,27 +182,66 @@ impl From<&LocalStoreOptions> for store::LocalOptions {
 }
 
 impl Core {
+    ///
+    /// Chooses the first of the given candidate directories (in preference order) for which
+    /// sandboxes can be populated by hardlinking from the local store.
+    ///
+    /// If there isn't one, warns and uses the last candidate, since materialization falls back to
+    /// copying. This is called once, when the Core is created, and so we warn only once.
+    ///
+    async fn choose_local_execution_root_dir(
+        store: &Store,
+        store_dir: &Path,
+        candidates: &[PathBuf],
+    ) -> Result<PathBuf, String> {
+        let fallback = candidates
+            .last()
+            .ok_or("At least one local execution root dir is required.")?;
+        if let Some(dir) = store.first_hardlinkable_destination(candidates).await {
+            debug!("Using local execution root dir {}", dir.display());
+            return Ok(dir.to_path_buf());
+        }
+        warn!(
+            "Files cannot be hardlinked from the local store ({}) into execution sandboxes ({}), \
+             so they will be copied instead, which may be much slower. To fix this, set \
+             `[GLOBAL].local_store_dir` and `[GLOBAL].local_execution_root_dir` to directories on \
+             the same mounted filesystem.",
+            store_dir.display(),
+            fallback.display(),
+        );
+        Ok(fallback.clone())
+    }
+
+    ///
+    /// Makes the Store, and chooses the local execution root dir, which depends on it.
+    ///
     async fn make_store(
         executor: &Executor,
         local_store_options: &LocalStoreOptions,
-        local_execution_root_dir: &Path,
+        local_execution_root_dirs: &[PathBuf],
         enable_remote: bool,
         remoting_opts: &RemotingOptions,
         tls_config: grpc_util::tls::Config,
-    ) -> Result<Store, String> {
+    ) -> Result<(Store, PathBuf), String> {
         let local_only = Store::local_only_with_options(
             executor.clone(),
             local_store_options.store_dir.clone(),
-            local_execution_root_dir,
             local_store_options.into(),
         )?;
-        if enable_remote {
+        let local_execution_root_dir = Self::choose_local_execution_root_dir(
+            &local_only,
+            &local_store_options.store_dir,
+            local_execution_root_dirs,
+        )
+        .await?;
+        let store = if enable_remote {
             local_only
                 .into_with_remote(remoting_opts.to_remote_store_options(tls_config)?)
-                .await
+                .await?
         } else {
-            Ok(local_only)
-        }
+            local_only
+        };
+        Ok((store, local_execution_root_dir))
     }
 
     ///
@@ -540,7 +579,7 @@ impl Core {
         ignore_patterns: Vec<String>,
         use_gitignore: bool,
         watch_filesystem: bool,
-        local_execution_root_dir: PathBuf,
+        local_execution_root_dirs: Vec<PathBuf>,
         named_caches_dir: PathBuf,
         ca_certs_path: Option<PathBuf>,
         local_store_options: LocalStoreOptions,
@@ -601,10 +640,10 @@ impl Core {
             )
         })?;
 
-        let full_store = Self::make_store(
+        let (full_store, local_execution_root_dir) = Self::make_store(
             &executor,
             &local_store_options,
-            &local_execution_root_dir,
+            &local_execution_root_dirs,
             need_remote_store,
             &remoting_opts,
             tls_config.clone(),

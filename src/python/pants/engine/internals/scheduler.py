@@ -119,7 +119,7 @@ class Scheduler:
         use_gitignore: bool,
         build_root: str,
         pants_workdir: str,
-        local_execution_root_dir: str,
+        local_execution_root_dirs: Sequence[str],
         named_caches_dir: str,
         ca_certs_path: str | None,
         rules: Iterable[Rule],
@@ -137,7 +137,9 @@ class Scheduler:
         :param use_gitignore: If set, pay attention to .gitignore files.
         :param build_root: The build root as a string.
         :param pants_workdir: The pants workdir as a string.
-        :param local_execution_root_dir: The directory to use for local execution sandboxes.
+        :param local_execution_root_dirs: Candidate directories to use for local execution sandboxes,
+          in preference order. We use the first one that files can be hardlinked into from the local
+          store, or the last one if there are none.
         :param named_caches_dir: The directory to use as the root for named mutable caches.
         :param ca_certs_path: Path to pem file for custom CA, if needed.
         :param rules: A set of Rules which is used to compute values in the graph.
@@ -244,7 +246,7 @@ class Scheduler:
             types,
             build_root,
             pants_workdir,
-            local_execution_root_dir,
+            local_execution_root_dirs,
             named_caches_dir,
             ignore_patterns,
             use_gitignore,

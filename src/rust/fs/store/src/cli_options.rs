@@ -264,7 +264,6 @@ impl StoreCliOpt {
                 self.local_options(),
             )?,
             remote: None,
-            immutable_inputs_base: None,
         };
 
         if let Some(cas_server) = &self.cas_server {

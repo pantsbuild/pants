@@ -49,6 +49,7 @@ from pants.option.bootstrap_options import (
     DynamicRemoteOptions,
     ExecutionOptions,
     LocalStoreOptions,
+    default_local_execution_root_dirs,
 )
 from pants.option.global_options import GlobalOptions
 from pants.option.option_value_container import OptionValueContainer
@@ -244,7 +245,7 @@ class EngineInitializer:
         pants_ignore_patterns: list[str],
         use_gitignore: bool,
         local_store_options: LocalStoreOptions,
-        local_execution_root_dir: str,
+        local_execution_root_dir: str | None,
         named_caches_dir: str,
         pants_workdir: str,
         ca_certs_path: str | None = None,
@@ -381,7 +382,14 @@ class EngineInitializer:
             use_gitignore=use_gitignore,
             build_root=build_root_path,
             pants_workdir=pants_workdir,
-            local_execution_root_dir=ensure_absolute_path(local_execution_root_dir),
+            local_execution_root_dirs=[
+                ensure_absolute_path(d)
+                for d in (
+                    [local_execution_root_dir]
+                    if local_execution_root_dir
+                    else default_local_execution_root_dirs()
+                )
+            ],
             named_caches_dir=ensure_absolute_path(named_caches_dir),
             ca_certs_path=ensure_optional_absolute_path(ca_certs_path),
             rules=rules,

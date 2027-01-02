@@ -1155,6 +1155,47 @@ async fn materialize_file() {
 }
 
 #[tokio::test]
+async fn is_hardlinkable_destination_creates_missing_dir_and_cleans_up() {
+    // Sibling directories on one filesystem, so links between them must work.
+    let base_dir = TempDir::new().unwrap();
+    let store = new_local_store(base_dir.path().join("store"));
+    let destination = base_dir.path().join("does").join("not_exist");
+
+    assert_eq!(
+        Ok(true),
+        store.is_hardlinkable_destination(&destination).await
+    );
+    // The canaries are cleaned up.
+    assert_eq!(0, std::fs::read_dir(&destination).unwrap().count());
+}
+
+#[tokio::test]
+async fn first_hardlinkable_destination() {
+    let base_dir = TempDir::new().unwrap();
+    let store = new_local_store(base_dir.path().join("store"));
+    // A directory cannot be created underneath a file, so this can never be a destination.
+    let file = base_dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let unusable = file.join("unusable");
+    let first = base_dir.path().join("first");
+    let second = base_dir.path().join("second");
+
+    assert_eq!(
+        Some(first.as_path()),
+        store
+            .first_hardlinkable_destination(&[unusable.clone(), first.clone(), second.clone()])
+            .await
+    );
+    // Destinations after the chosen one are untouched.
+    assert!(!second.exists());
+
+    assert_eq!(
+        None,
+        store.first_hardlinkable_destination(&[unusable]).await
+    );
+}
+
+#[tokio::test]
 async fn materialize_missing_directory() {
     let materialize_dir = TempDir::new().unwrap();
 
@@ -1886,7 +1927,6 @@ async fn lease_all_recursively_renews_digest_after_a_quarter_of_the_lease_time()
     let lease_time = Duration::from_secs(4);
     let store = Store::local_only_with_options(
         task_executor::Executor::new(),
-        dir.path(),
         dir.path(),
         LocalOptions {
             lease_time,
