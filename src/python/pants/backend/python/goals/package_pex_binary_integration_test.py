@@ -75,7 +75,12 @@ def rule_runner() -> PythonRuleRunner:
         ],
         objects={"python_artifact": PythonArtifact},
     )
-    rule_runner.set_options([], env_inherit={"PATH", "PYENV_ROOT", "HOME"})
+    rule_runner.set_options(
+        # CI sets SCIENCE_AUTH_API_GITHUB_COM_BEARER, to avoid rate limiting.
+        # We pass it through to the pex process.
+        ["--subprocess-environment-env-vars=+['SCIENCE_AUTH_API_GITHUB_COM_BEARER']"],
+        env_inherit={"PATH", "PYENV_ROOT", "HOME", "SCIENCE_AUTH_API_GITHUB_COM_BEARER"},
+    )
     return rule_runner
 
 
