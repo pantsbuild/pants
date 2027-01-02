@@ -937,35 +937,30 @@ def macos14_arm64_test_jobs() -> Jobs:
 
 
 def windows11_x86_64_test_jobs() -> Jobs:
-    ported_crates = [
-        "address",
-        "async_latch",
-        "async_value",
-        "concrete_time",
-        "dep_inference",
-        "fs",
-        "graph",
-        "grpc_util",
-        "hashing",
-        "local_cas",
-        "local_execution_server",
-        "logging",
-        "mock",
-        "options",
-        "options_pants_ng",
-        "protos",
-        "remote_provider",
-        "remote_provider_opendal",
-        "remote_provider_reapi",
-        "remote_provider_traits",
-        "rule_graph",
-        "stdio",
-        "task_executor",
-        "testutil",
-        "tryfuture",
-        "workunit_store",
+    # Crates (by package name) that have not yet been ported to Windows.
+    # All other workspace members are checked and tested on Windows.
+    unported_crates = [
+        "cache",
+        "children",
+        "client",
+        "client_pants_ng",
+        "docker",
+        "engine",
+        "fs_util",
+        "nailgun",
+        "pants_lock",
+        "pantsd",
+        "pe_nailgun",
+        "process_execution",
+        "process_executor",
+        "remote",
+        "sandboxer",
+        "sharded_lmdb",
+        "store",
+        "ui",
+        "watch",
     ]
-    ported_crates_args = " -p " + " -p ".join(ported_crates)
+    cargo_args = "--workspace --exclude " + " --exclude ".join(unported_crates)
 
     helper = Helper(Platform.WINDOWS11_X86_64)
     jobs = {
@@ -1003,8 +998,8 @@ def windows11_x86_64_test_jobs() -> Jobs:
                         # so we must modify the MSYS2 PATH directly in each step that needs it.
                         export PATH=$PATH:$(cygpath $USERPROFILE)/.cargo/bin
                         cd src/rust
-                        cargo check {ported_crates_args}
-                        cargo test {ported_crates_args}
+                        cargo check {cargo_args}
+                        cargo test {cargo_args}
                         """
                     ),
                 },
