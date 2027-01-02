@@ -1218,7 +1218,7 @@ jobs:
       run: echo 'merge_ok=true' >> ${GITHUB_OUTPUT}
   test_python_linux_arm64:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-ARM64)
     needs:
@@ -1315,8 +1315,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_0:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 0/10
     needs:
@@ -1446,8 +1446,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_1:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 1/10
     needs:
@@ -1577,8 +1577,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_2:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 2/10
     needs:
@@ -1708,8 +1708,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_3:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 3/10
     needs:
@@ -1839,8 +1839,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_4:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 4/10
     needs:
@@ -1970,8 +1970,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_5:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 5/10
     needs:
@@ -2101,8 +2101,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_6:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 6/10
     needs:
@@ -2232,8 +2232,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_7:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 7/10
     needs:
@@ -2363,8 +2363,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_8:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 8/10
     needs:
@@ -2494,8 +2494,8 @@ jobs:
     timeout-minutes: 90
   test_python_linux_x86_64_9:
     env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PANTS_PROCESS_EXECUTION_LOCAL_PARALLELISM: '1'
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (Linux-x86_64) Shard 9/10
     needs:
@@ -2626,7 +2626,7 @@ jobs:
   test_python_macos14_arm64:
     env:
       ARCHFLAGS: -arch arm64
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SCIENCE_AUTH_API_GITHUB_COM_BEARER: ${{ secrets.GITHUB_TOKEN }}
       _PYTHON_HOST_PLATFORM: macosx-14.0-arm64
     if: (github.repository_owner == 'pantsbuild') && (needs.classify_changes.outputs.no_code != 'true')
     name: Test Python (macOS14-ARM64)
